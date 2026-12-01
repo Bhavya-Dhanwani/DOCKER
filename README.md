@@ -205,7 +205,30 @@ Database data in named volumes survives `down` and `up`.
 
 Run `docker-gui`. It shows containers with live RAM, disk and CPU bars, images, volumes, networks and a Live tab with every container side by side. You can pull, run, build, start, stop and read logs with clicks. Dark and light themes.
 
-### 6. Other Docker tools
+### 6. Kubernetes
+
+A real cluster ([k3s](https://k3s.io), a certified Kubernetes), each node one container of this engine. Switch it on in the app's Kubernetes tab, or:
+
+```sh
+docker kubernetes enable                  # one node; adds the kubectl context "sasta-docker"
+docker kubernetes enable --nodes 3        # control plane + 2 workers; also resizes a running cluster (1 to 10)
+docker kubectl apply -f app.yaml          # the cluster's own kubectl; your own kubectl works too
+docker build -t myapp:1 .
+docker kubernetes load myapp:1            # copy a local image to every node, including nodes added later
+docker kubernetes status
+docker kubernetes disable                 # stop it, keep its data (`reset` deletes everything)
+```
+
+- **Services on localhost:** a `LoadBalancer` service answers on `127.0.0.1:<its port>` and a `NodePort` on `127.0.0.1:<node port>` within a few seconds (TCP; a port something else already uses is skipped)
+- **Networking:** nodes share their own engine network and find each other by name; pods talk across nodes through flannel, with cluster DNS
+- **Version:** `--version v1.36.6` picks another Kubernetes release (default v1.37.2). Set it when enabling; going back to an older release on existing data is not supported
+- **Light:** ingress (Traefik), metrics-server and the Helm controller are left out. Measured idle on Windows ARM64: about 510-600 MB for the first node, 120-290 MB for each worker, about 0.9 GB for three nodes; a worker takes about 110 MB of disk
+- Your kubeconfig (`~/.kube/config`, or `KUBECONFIG`) keeps its other clusters; a copy of the old file is saved as `config.sasta-backup`
+- After a restart of the PC or the VM, open the app or run `docker kubernetes enable`; the nodes and data come back
+- Several nodes on one PC show how an app behaves across nodes; they do not protect against the PC failing
+- Needs the rootful engine. Tested on Windows (ARM64, WSL2); not yet tried on native Linux or macOS
+
+### 7. Other Docker tools
 
 ```sh
 docker daemon --host unix:///tmp/docker.sock      # the Docker Engine API, for other tools
@@ -272,6 +295,13 @@ Without WSL2 the app runs in native mode and uses no VM memory at all.
 - `swarm init|leave`, `service create|ls|ps|logs|scale|update|rollback|rm`, `stack deploy|ls|ps|rm|config`, `node`, `secret`, `config`
 - Replicas, rolling updates and round-robin load balancing of published ports
 - More than one node (`swarm join`) is not supported
+</details>
+
+<details>
+<summary><b>Kubernetes (1 to 10 nodes)</b></summary>
+
+- `kubernetes enable|status|load|disable|reset|kubeconfig` and `kubectl`, plus a tab in the desktop app
+- LoadBalancer and NodePort services on localhost; deployments, cluster DNS and local-path storage from k3s
 </details>
 
 <details>

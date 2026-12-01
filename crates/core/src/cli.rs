@@ -21,6 +21,8 @@ usage:
   docker volume create|ls|rm|inspect|prune [name]
   docker network create [--subnet CIDR]|ls|rm|inspect|connect|disconnect
   docker compose [-f <file>] [-p <project>] up [-d] [--build] | down [-v] | ps | logs [-f] [service] | config | build
+  docker kubernetes enable|status|load|disable|reset   a local Kubernetes cluster (`docker kubernetes help`)
+  docker kubectl <args>...
   docker daemon [--host unix:///path | tcp://127.0.0.1:2375]     serve the Docker Engine API
   docker system df
   docker container prune     remove all exited containers

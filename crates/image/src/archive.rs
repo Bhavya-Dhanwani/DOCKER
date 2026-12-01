@@ -15,7 +15,14 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, fs, io, path::Path};
 
 const REF_NAME: &str = "org.opencontainers.image.ref.name";
+/// containerd (and so Kubernetes) names an imported image by this.
 const CONTAINERD_NAME: &str = "io.containerd.image.name";
+
+/// `docker.io/library/alpine:3.19`: the name in full, as containerd looks images up.
+fn full_name(r: &Reference) -> String {
+    let registry = if r.registry == crate::reference::HUB { "docker.io" } else { &r.registry };
+    format!("{registry}/{}{}{}", r.repo, if r.is_digest() { '@' } else { ':' }, r.tag)
+}
 const OCI_MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
 
 fn hex_of(bytes: &[u8]) -> String {
@@ -76,7 +83,7 @@ fn save_into(store: &Store, refs: &[Reference], out: &Path, work: &Path, say: &m
             "mediaType": OCI_MANIFEST,
             "digest": manifest_digest,
             "size": manifest.len(),
-            "annotations": { REF_NAME: r.display() },
+            "annotations": { REF_NAME: r.display(), CONTAINERD_NAME: full_name(r) },
         }));
         say(format!("Saved {}", r.display()));
     }
@@ -231,6 +238,8 @@ mod tests {
     fn index_and_docker_manifest_formats_parse() {
         let i: Index = serde_json::from_str(r#"{"schemaVersion":2,"manifests":[{"digest":"sha256:a","size":1,"annotations":{"org.opencontainers.image.ref.name":"app:1"}}]}"#).unwrap();
         assert_eq!(i.manifests[0].annotations[REF_NAME], "app:1");
+        assert_eq!(full_name(&Reference::parse("app:1").unwrap()), "docker.io/library/app:1");
+        assert_eq!(full_name(&Reference::parse("ghcr.io/o/a:2").unwrap()), "ghcr.io/o/a:2");
         let d: Vec<DockerEntry> = serde_json::from_str(r#"[{"Config":"c.json","RepoTags":["a:1","a:latest"],"Layers":["x/layer.tar"]}]"#).unwrap();
         assert_eq!((d[0].repo_tags.len(), d[0].layers[0].as_str()), (2, "x/layer.tar"));
     }

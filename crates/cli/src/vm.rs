@@ -185,7 +185,12 @@ fn translate_raw(d: &Driver, mut a: Vec<String>) -> Res<Vec<String>> {
     let importing = a.first().is_some_and(|w| w == "import") || (a.len() > 1 && a[0] == "image" && a[1] == "import");
     let mut i = 0;
     let mut first_positional_done = !importing;
+    // `docker exec ctr cmd -o wide`: what follows the container's name belongs to the command
+    let exec = a.iter().position(|w| w == "exec").filter(|&p| p == 0 || (p == 1 && a[0] == "container"));
     while i < a.len() {
+        if exec.is_some_and(|p| i > p && !a[i].starts_with('-') && !matches!(a[i - 1].as_str(), "-e" | "--env" | "-w" | "--workdir" | "-u" | "--user" | "--env-file" | "--detach-keys")) {
+            break;
+        }
         match a[i].as_str() {
             "-v" | "--volume" if i + 1 < a.len() => {
                 if let Ok(v) = docker_core::cli::Volume::parse(&a[i + 1])
@@ -233,6 +238,18 @@ fn wslenv(names: impl Iterator<Item = String>, existing: Option<&str>) -> String
         }
     }
     list.join(":")
+}
+
+#[cfg(test)]
+mod exec_tests {
+    use super::{Driver, translate_raw};
+
+    #[test]
+    fn options_of_the_executed_command_stay_untouched() {
+        let d = Driver::Wsl { distro: "x".into() };
+        let a: Vec<String> = ["exec", "-i", "-e", "A=1", "k", "kubectl", "get", "pods", "-o", "wide", "-v", "a:b"].map(String::from).into();
+        assert_eq!(translate_raw(&d, a.clone()).unwrap(), a);
+    }
 }
 
 #[cfg(test)]

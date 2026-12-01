@@ -18,6 +18,7 @@ pub fn exec(e: &Entry, cmd: &[String], tty: bool) -> Result<i32> {
         ("uts", libc::CLONE_NEWUTS),
         ("ipc", libc::CLONE_NEWIPC),
         ("net", libc::CLONE_NEWNET),
+        ("cgroup", libc::CLONE_NEWCGROUP),
         ("mnt", libc::CLONE_NEWNS), // last: joining it changes how the others resolve
     ])
     .map(|(n, flag)| open(format!("/proc/{pid}/ns/{n}")).map(|f| (f, flag)))
@@ -25,7 +26,13 @@ pub fn exec(e: &Entry, cmd: &[String], tty: bool) -> Result<i32> {
     let root = open(format!("/proc/{pid}/root"))?;
 
     // count the exec'd process against the container's limits (rootless: only when a cgroup was delegated)
-    let procs = cgroup::dir(&e.id).join("cgroup.procs");
+    // (init's own cgroup: a privileged container may have moved it into a child, and then the top one takes no processes)
+    let own = fs::read_to_string(format!("/proc/{pid}/cgroup")).ok().and_then(|t| t.lines().find_map(|l| l.strip_prefix("0::/").map(String::from)));
+    let procs = match own {
+        Some(c) if !rootless => std::path::Path::new("/sys/fs/cgroup").join(c),
+        _ => cgroup::dir(&e.id),
+    }
+    .join("cgroup.procs");
     if let Err(x) = fs::write(&procs, process::id().to_string())
         && !rootless
     {

@@ -1,0 +1,714 @@
+//! `docker kubernetes` and `docker kubectl`: a real single-node Kubernetes cluster, as in Docker Desktop.
+//!
+//! The cluster is k3s (a certified Kubernetes distribution): every node is one privileged container of this engine,
+//! the first one the control plane (which also runs pods), the others workers.
+//! Every step is an ordinary `docker` command run through this same binary, so Windows and macOS reach the VM the
+//! usual way; only the kubeconfig and the files given to `kubectl -f` are handled on this computer.
+use crate::kube_proxy;
+use serde_yaml::{Mapping, Value};
+use std::{
+    error::Error,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+type Res<T = ()> = Result<T, Box<dyn Error>>;
+
+/// The first node's container; workers are `sasta-kubernetes-2`, `-3`, ...
+const NAME: &str = "sasta-kubernetes";
+/// The kubeconfig context, cluster and user.
+const CONTEXT: &str = "sasta-docker";
+/// The network the nodes find each other on, by name.
+const NETWORK: &str = "sasta-k8s";
+const IMAGE: &str = "rancher/k3s:v1.37.2-k3s1";
+const MAX_NODES: u32 = 10;
+/// Annotation on the first node: the images given to `load`, so a node added later gets them too.
+const LOADED: &str = "sasta.docker/loaded";
+/// A node's state, kept by `disable` and deleted by `reset`: (volume name suffix, path).
+const VOLUMES: [(&str, &str); 5] = [
+    ("server", "/var/lib/rancher/k3s"),
+    ("kubelet", "/var/lib/kubelet"),
+    ("cni", "/var/lib/cni"),
+    ("node", "/etc/rancher"),
+    ("log", "/var/log"),
+];
+/// Runs before k3s: cgroup v2 only lets a group with no processes of its own hand controllers to its children,
+/// so move ourselves into one; kubelet also wants shared mounts.
+const BOOT: &str = "mkdir -p /sys/fs/cgroup/init; \
+for p in $(cat /sys/fs/cgroup/cgroup.procs); do echo $p > /sys/fs/cgroup/init/cgroup.procs 2>/dev/null; done; \
+for c in $(cat /sys/fs/cgroup/cgroup.controllers); do echo +$c > /sys/fs/cgroup/cgroup.subtree_control; done; \
+mount --make-rshared /; ";
+/// Ingress, metrics and the Helm controller (with the image it pulls) are left out: they cost memory and disk.
+const SERVER: &str = "exec /bin/k3s server --disable=traefik --disable=metrics-server --disable-helm-controller --tls-san=127.0.0.1";
+const AGENT: &str = "exec /bin/k3s agent";
+/// Make the Go programs (API server, kubelet, containerd) collect garbage sooner: less memory for a little more CPU.
+const LEAN: &str = "GOGC=50";
+
+const USAGE: &str = "\
+usage:
+  docker kubernetes enable [--nodes 1-10] [--version v1.36.6] [-p [ip:]host:port]... [--api-port 6443]
+                           [--image rancher/k3s:<tag>]      (--nodes also adds or removes nodes of a running cluster)
+  docker kubernetes status
+  docker kubernetes load <image>...     make a local image (docker build / pull) usable in pods, on every node
+  docker kubernetes disable             stop the cluster (its data is kept)
+  docker kubernetes reset               delete the cluster and all its data
+  docker kubernetes kubeconfig          print the cluster's kubeconfig
+  docker kubectl <args>...              the cluster's own kubectl
+LoadBalancer and NodePort services answer on 127.0.0.1.";
+
+pub fn run(args: &[String]) -> Res<i32> {
+    if args[0] == "kubectl" {
+        return kubectl(&args[1..]);
+    }
+    let rest = args.get(2..).unwrap_or_default();
+    match args.get(1).map(String::as_str) {
+        Some("enable" | "start") => enable(rest),
+        Some("disable" | "stop") => disable(false),
+        Some("reset") => disable(true),
+        Some("status") => status(),
+        Some("load") => load(rest),
+        Some("kubeconfig") => {
+            print!("{}", cluster_config(api_port()?)?);
+            Ok(0)
+        }
+        // internal: the process that puts services on localhost (runs beside the engine)
+        Some("__proxy") => kube_proxy::start().map(|()| 0),
+        Some("__proxy-run") => kube_proxy::serve(NAME, || output(&["exec", NAME, "cat", "/etc/rancher/k3s/k3s.yaml"])).map(|()| 0),
+        None | Some("help" | "--help" | "-h") => {
+            println!("{USAGE}");
+            Ok(0)
+        }
+        Some(other) => Err(format!("unknown command `kubernetes {other}`\n{USAGE}").into()),
+    }
+}
+
+/// This binary again.
+fn docker(args: &[&str]) -> Res<Command> {
+    let mut c = Command::new(std::env::current_exe()?);
+    c.args(args);
+    Ok(c)
+}
+
+/// Run quietly; Ok(stdout) or the error text.
+fn output(args: &[&str]) -> Res<String> {
+    let o = docker(args)?.stdin(Stdio::null()).output()?;
+    if o.status.success() {
+        return Ok(String::from_utf8_lossy(&o.stdout).into_owned());
+    }
+    let err = String::from_utf8_lossy(&o.stderr);
+    Err(err.trim().trim_start_matches("docker: ").to_string().into())
+}
+
+/// Run with the output on the terminal.
+fn show(args: &[&str]) -> Res {
+    let status = docker(args)?.status()?;
+    if status.success() { Ok(()) } else { Err(format!("`docker {}` failed", args.join(" ")).into()) }
+}
+
+#[derive(Debug, PartialEq)]
+struct Node {
+    /// 1 = the control plane.
+    n: u32,
+    running: bool,
+    image: String,
+}
+
+fn node_name(n: u32) -> String {
+    if n == 1 { NAME.into() } else { format!("{NAME}-{n}") }
+}
+
+/// The first node keeps the short names (`sasta-k8s-server`), a worker adds its number (`sasta-k8s-2-server`).
+fn volume_name(n: u32, suffix: &str) -> String {
+    if n == 1 { format!("sasta-k8s-{suffix}") } else { format!("sasta-k8s-{n}-{suffix}") }
+}
+
+/// The number of the node a container belongs to; None for other containers.
+fn node_number(container: &str) -> Option<u32> {
+    match container.strip_prefix(NAME)? {
+        "" => Some(1),
+        rest => rest.strip_prefix('-')?.parse().ok().filter(|n| (2..=MAX_NODES).contains(n)),
+    }
+}
+
+/// `ps -a --format "{{.Names}}|{{.State}}|{{.Image}}"`, the cluster's lines only, first node first.
+fn parse_nodes(list: &str) -> Vec<Node> {
+    let mut nodes: Vec<Node> = list
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.trim().split('|');
+            let n = node_number(f.next()?)?;
+            Some(Node { n, running: f.next()? == "running", image: f.next()?.to_string() })
+        })
+        .collect();
+    nodes.sort_by_key(|n| n.n);
+    nodes
+}
+
+fn nodes() -> Res<Vec<Node>> {
+    Ok(parse_nodes(&output(&["ps", "-a", "--format", "{{.Names}}|{{.State}}|{{.Image}}"])?))
+}
+
+/// The cluster's volumes that exist.
+fn volumes() -> Res<Vec<String>> {
+    Ok(output(&["volume", "ls"])?.lines().filter_map(|l| l.split_whitespace().next()).filter(|v| v.starts_with("sasta-k8s-")).map(String::from).collect())
+}
+
+/// How many nodes the cluster had, going by the data it left (so `disable` + `enable` brings them all back).
+fn remembered_nodes(volumes: &[String]) -> u32 {
+    (2..=MAX_NODES).rev().find(|&n| volumes.contains(&volume_name(n, "node"))).unwrap_or(1)
+}
+
+fn require_running() -> Res {
+    if nodes()?.iter().any(|n| n.n == 1 && n.running) { Ok(()) } else { Err("Kubernetes is not running: start it with `docker kubernetes enable`".into()) }
+}
+
+/// The host port the API server is published on.
+fn api_port() -> Res<u16> {
+    let out = output(&["port", NAME, "6443/tcp"])?;
+    out.lines().next().and_then(|l| l.trim().rsplit(':').next()?.parse().ok()).ok_or_else(|| "cannot tell the API server's port".into())
+}
+
+struct Options {
+    nodes: Option<u32>,
+    ports: Vec<String>,
+    api_port: Option<u16>,
+    image: Option<String>,
+}
+
+fn options(args: &[String]) -> Res<Options> {
+    let mut o = Options { nodes: None, ports: vec![], api_port: None, image: None };
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let (flag, inline) = match a.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
+            _ => (a.as_str(), None),
+        };
+        let mut value = || inline.clone().or_else(|| it.next().cloned()).ok_or_else(|| format!("{flag} needs a value"));
+        match flag {
+            "--nodes" => o.nodes = Some(value()?.parse().ok().filter(|n| (1..=MAX_NODES).contains(n)).ok_or_else(|| format!("--nodes needs a number from 1 to {MAX_NODES}"))?),
+            "-p" | "--publish" => o.ports.push(value()?),
+            "--api-port" => o.api_port = Some(value()?.parse().map_err(|_| "--api-port needs a port number")?),
+            "--image" => o.image = Some(value()?),
+            "--version" => o.image = Some(image_of(&value()?)),
+            _ => return Err(format!("unknown option {a:?}\n{USAGE}").into()),
+        }
+    }
+    Ok(o)
+}
+
+/// `v1.36.6` (or `1.36.6`, or `v1.36.6+k3s1` as k3s writes it) -> the k3s image of that Kubernetes version.
+fn image_of(version: &str) -> String {
+    let v = version.trim_start_matches('v').replace('+', "-");
+    let release = if v.contains("-k3s") { v } else { format!("{v}-k3s1") };
+    format!("rancher/k3s:v{release}")
+}
+
+/// `docker run` for node `n`; `token` joins a worker to the control plane.
+fn run_args(n: u32, image: &str, o: &Options, token: Option<&str>) -> Vec<String> {
+    let name = node_name(n);
+    let mut a: Vec<String> = ["run", "-d", "--name", &name, "--hostname", &name, "--network", NETWORK, "--privileged", "--restart", "always", "--tmpfs", "/run:exec", "-e", LEAN].map(String::from).into();
+    for (suffix, path) in VOLUMES {
+        a.extend(["-v".into(), format!("{}:{path}", volume_name(n, suffix))]);
+    }
+    match token {
+        Some(t) => a.extend(["-e".into(), format!("K3S_URL=https://{NAME}:6443"), "-e".into(), format!("K3S_TOKEN={t}")]),
+        None => {
+            a.extend(["-p".into(), format!("127.0.0.1:{}:6443", o.api_port.unwrap_or(6443))]);
+            for p in &o.ports {
+                a.extend(["-p".into(), p.clone()]);
+            }
+        }
+    }
+    let command = format!("{BOOT}{}", if token.is_some() { AGENT } else { SERVER });
+    a.extend(["--entrypoint", "sh", image, "-c", &command].map(String::from));
+    a
+}
+
+fn start_node(args: &[String]) -> Res {
+    show(&args.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+fn enable(args: &[String]) -> Res<i32> {
+    let o = options(args)?;
+    if cfg!(target_os = "linux") && docker_core::registry::rootless() {
+        return Err("Kubernetes needs the rootful engine: run it with sudo".into());
+    }
+    let changed = !o.ports.is_empty() || o.api_port.is_some() || o.image.is_some();
+    let before = nodes()?;
+    let want = o.nodes.unwrap_or_else(|| volumes().map_or(1, |v| remembered_nodes(&v)));
+    if !output(&["network", "ls"])?.lines().any(|l| l.split_whitespace().any(|w| w == NETWORK)) {
+        output(&["network", "create", NETWORK])?;
+    }
+    let server = before.iter().find(|n| n.n == 1);
+    let image = o.image.clone().or_else(|| server.map(|s| s.image.clone())).unwrap_or_else(|| IMAGE.into());
+    match server {
+        Some(s) if s.running && changed => return Err("Kubernetes is already running: `docker kubernetes disable` first to change its ports or version (the data is kept)".into()),
+        Some(s) if s.running => {}
+        Some(_) if !changed => {
+            output(&["start", NAME])?;
+        }
+        old => {
+            if old.is_some() {
+                output(&["rm", "-f", NAME])?;
+            }
+            println!("Starting Kubernetes (the first time downloads about 85 MB)...");
+            start_node(&run_args(1, &image, &o, None))?;
+        }
+    }
+    println!("Waiting for the cluster to be ready...");
+    wait_ready()?;
+    // workers that are no longer wanted leave the cluster, and take their data with them
+    let had = volumes()?;
+    for n in (want + 1)..=MAX_NODES {
+        let exists = before.iter().any(|x| x.n == n);
+        if !exists && !had.contains(&volume_name(n, "node")) {
+            continue;
+        }
+        println!("Removing node {}", node_name(n));
+        output(&["exec", NAME, "kubectl", "delete", "node", &node_name(n), "--ignore-not-found"])?;
+        if exists {
+            output(&["rm", "-f", &node_name(n)])?;
+        }
+        remove_volumes(had.iter().filter(|v| VOLUMES.iter().any(|(s, _)| **v == volume_name(n, s))))?;
+    }
+    let mut added = vec![];
+    if want > 1 {
+        let token = output(&["exec", NAME, "cat", "/var/lib/rancher/k3s/server/node-token"])?.trim().to_string();
+        for n in 2..=want {
+            match before.iter().find(|x| x.n == n) {
+                Some(w) if w.image == image && w.running => {}
+                Some(w) if w.image == image => {
+                    output(&["start", &node_name(n)])?;
+                }
+                old => {
+                    if old.is_some() {
+                        output(&["rm", "-f", &node_name(n)])?;
+                    }
+                    println!("Adding node {}", node_name(n));
+                    added.push(node_name(n));
+                    start_node(&run_args(n, &image, &o, Some(&token)))?;
+                }
+            }
+        }
+    }
+    // a cluster coming back with its old data finds new addresses and restarts itself once, a few seconds in:
+    // only call it ready after it has stayed ready past that
+    let returning = server.is_none_or(|s| !s.running) && had.contains(&volume_name(1, "server"));
+    wait_nodes(want, if returning { Duration::from_secs(12) } else { Duration::ZERO })?;
+    if !added.is_empty() {
+        let images = loaded_images()?;
+        if !images.is_empty() {
+            // an image deleted from the engine since then cannot be copied: the cluster is still fine
+            if let Err(e) = import(&images, &added) {
+                eprintln!("docker: warning: new nodes are missing local images ({e}); run `docker kubernetes load` again");
+            }
+        }
+    }
+    output(&["kubernetes", "__proxy"])?;
+    let path = kubeconfig_path()?;
+    let ours = cluster_config(api_port()?)?;
+    edit_config(&path, |old| merge(old, &ours))?;
+    println!("Kubernetes is ready with {want} node{}. kubectl context \"{CONTEXT}\" written to {}", if want == 1 { "" } else { "s" }, path.display());
+    println!("Try: docker kubectl get nodes     (or your own kubectl)");
+    Ok(0)
+}
+
+fn kubectl_nodes() -> Res<String> {
+    output(&["exec", NAME, "kubectl", "get", "nodes", "--no-headers"])
+}
+
+/// How many nodes `kubectl get nodes --no-headers` calls Ready ("NotReady" is not).
+fn ready_count(table: &str) -> u32 {
+    table.lines().filter(|l| l.split_whitespace().nth(1).is_some_and(|s| s.split(',').any(|w| w == "Ready"))).count() as u32
+}
+
+/// Poll until `check` passes, for four minutes.
+fn wait_for(what: &str, mut check: impl FnMut() -> Res<()>) -> Res {
+    let start = Instant::now();
+    loop {
+        match check() {
+            Ok(()) => return Ok(()),
+            Err(e) if start.elapsed() > Duration::from_secs(240) => return Err(format!("{what} did not become ready in 4 minutes: {}\nSee `docker logs {NAME}`", e.to_string().trim()).into()),
+            Err(_) => thread::sleep(Duration::from_secs(2)),
+        }
+    }
+}
+
+fn wait_ready() -> Res {
+    // the first node, then the cluster's DNS: pods cannot resolve names before it is up
+    wait_for("the cluster", || {
+        let table = kubectl_nodes()?;
+        if !table.lines().any(|l| l.split_whitespace().next() == Some(NAME) && ready_count(l) == 1) {
+            return Err(table.into());
+        }
+        output(&["exec", NAME, "kubectl", "-n", "kube-system", "rollout", "status", "deployment/coredns", "--timeout=5s"]).map(|_| ())
+    })
+}
+
+/// Every node Ready, and still so after `hold`.
+fn wait_nodes(want: u32, hold: Duration) -> Res {
+    let mut steady = Steady::new(hold);
+    wait_for("every node", || {
+        let table = kubectl_nodes();
+        let ready = table.as_ref().is_ok_and(|t| ready_count(t) >= want);
+        if steady.see(ready, Instant::now()) { Ok(()) } else { Err(table?.into()) }
+    })
+}
+
+/// True once something has been true without a break for `hold`.
+struct Steady {
+    hold: Duration,
+    since: Option<Instant>,
+}
+
+impl Steady {
+    fn new(hold: Duration) -> Steady {
+        Steady { hold, since: None }
+    }
+
+    fn see(&mut self, ok: bool, now: Instant) -> bool {
+        self.since = ok.then(|| self.since.unwrap_or(now));
+        self.since.is_some_and(|s| now.duration_since(s) >= self.hold)
+    }
+}
+
+fn remove_volumes<'a>(names: impl Iterator<Item = &'a String>) -> Res {
+    for v in names {
+        output(&["volume", "rm", v])?;
+    }
+    Ok(())
+}
+
+fn disable(delete_data: bool) -> Res<i32> {
+    // workers first
+    for node in nodes()?.iter().rev() {
+        output(&["rm", "-f", &node_name(node.n)])?;
+    }
+    if delete_data {
+        remove_volumes(volumes()?.iter())?;
+        let _ = output(&["network", "rm", NETWORK]); // it may never have existed
+    }
+    let path = kubeconfig_path()?;
+    if path.is_file() {
+        edit_config(&path, remove)?;
+    }
+    println!("{}", if delete_data { "Kubernetes deleted, with all its data" } else { "Kubernetes stopped (its data is kept; `docker kubernetes reset` deletes it)" });
+    Ok(0)
+}
+
+fn status() -> Res<i32> {
+    match nodes()?.first() {
+        None => println!("Kubernetes: disabled (`docker kubernetes enable`)"),
+        Some(s) if s.n != 1 || !s.running => println!("Kubernetes: stopped (`docker kubernetes enable`)"),
+        Some(_) => {
+            println!("Kubernetes: running, API at https://127.0.0.1:{}, context {CONTEXT}", api_port()?);
+            show(&["exec", NAME, "kubectl", "get", "nodes", "-o", "wide"])?;
+            show(&["exec", NAME, "kubectl", "get", "pods", "-A", "-o", "wide"])?;
+            show(&["exec", NAME, "kubectl", "get", "services", "-A"])?;
+        }
+    }
+    Ok(0)
+}
+
+/// Pods run from each node's own image store, so a local image has to be copied into all of them.
+fn load(images: &[String]) -> Res<i32> {
+    if images.is_empty() {
+        return Err("usage: docker kubernetes load <image>...".into());
+    }
+    require_running()?;
+    let running: Vec<String> = nodes()?.iter().filter(|n| n.running).map(|n| node_name(n.n)).collect();
+    import(images, &running)?;
+    let mut all = loaded_images()?;
+    for i in images {
+        if !all.contains(i) {
+            all.push(i.clone());
+        }
+    }
+    output(&["exec", NAME, "kubectl", "annotate", "node", NAME, "--overwrite", &format!("{LOADED}={}", all.join(" "))])?;
+    println!("Loaded. In pod specs use the same name, with `imagePullPolicy: IfNotPresent` for a :latest tag.");
+    Ok(0)
+}
+
+fn loaded_images() -> Res<Vec<String>> {
+    let path = format!("jsonpath={{.metadata.annotations.{}}}", LOADED.replace('.', "\\."));
+    Ok(output(&["exec", NAME, "kubectl", "get", "node", NAME, "-o", &path])?.split_whitespace().map(String::from).collect())
+}
+
+/// Copy images from the engine into the image store of each of `targets`.
+fn import(images: &[String], targets: &[String]) -> Res {
+    // in the current directory: on Windows and macOS the VM can read it there
+    let tar = PathBuf::from(format!(".sasta-k8s-{}.tar", std::process::id()));
+    let result = (|| -> Res {
+        let mut save = vec!["save", "-o", tar.to_str().unwrap_or_default()];
+        save.extend(images.iter().map(String::as_str));
+        output(&save)?;
+        for name in targets {
+            println!("Loading {} into {name}", images.join(", "));
+            let status = docker(&["exec", "-i", name, "ctr", "-n", "k8s.io", "images", "import", "-"])?.stdin(fs::File::open(&tar)?).stdout(Stdio::null()).status()?;
+            if !status.success() {
+                return Err(format!("{name} could not import the image").into());
+            }
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_file(&tar);
+    result
+}
+
+/// `-f app.yaml` names a file on this computer, which the cluster cannot see: send its text on stdin instead.
+fn local_files(args: &[String]) -> Res<(Vec<String>, Option<String>)> {
+    let takes_files = args.iter().any(|a| matches!(a.as_str(), "apply" | "create" | "delete" | "replace" | "diff" | "get" | "describe"));
+    let mut out = vec![];
+    let mut text: Option<String> = None;
+    let mut it = args.iter().peekable();
+    while let Some(a) = it.next() {
+        if a == "--" {
+            out.push(a.clone());
+            out.extend(it.cloned());
+            break;
+        }
+        let file = match a.as_str() {
+            "-f" | "--filename" if takes_files => it.next().cloned(),
+            _ => a.strip_prefix("--filename=").or_else(|| a.strip_prefix("-f=")).filter(|_| takes_files).map(String::from),
+        };
+        let Some(file) = file else {
+            out.push(a.clone());
+            continue;
+        };
+        if file == "-" || file.contains("://") {
+            out.extend(["-f".into(), file]);
+            continue;
+        }
+        if Path::new(&file).is_dir() {
+            return Err(format!("{file} is a folder: pass its files one by one with -f, or use your own kubectl").into());
+        }
+        let body = fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
+        match &mut text {
+            // several files become one stream of documents
+            Some(t) => {
+                t.push_str("\n---\n");
+                t.push_str(&body);
+            }
+            None => {
+                text = Some(body);
+                out.extend(["-f".into(), "-".into()]);
+            }
+        }
+    }
+    Ok((out, text))
+}
+
+fn kubectl(args: &[String]) -> Res<i32> {
+    let (args, text) = local_files(args)?;
+    require_running()?;
+    let tty = args.first().is_some_and(|a| a == "exec" || a == "attach" || a == "run" || a == "edit")
+        && args.iter().take_while(|a| *a != "--").any(|a| matches!(a.as_str(), "-it" | "-ti" | "-t" | "--tty"))
+        || args.first().is_some_and(|a| a == "edit");
+    let mut c = docker(&["exec", if tty { "-it" } else { "-i" }, NAME, "kubectl"])?;
+    c.args(&args);
+    let status = match text {
+        Some(t) => {
+            let mut child = c.stdin(Stdio::piped()).spawn()?;
+            if let Some(mut pipe) = child.stdin.take() {
+                pipe.write_all(t.as_bytes())?;
+            }
+            child.wait()?
+        }
+        None => c.status()?,
+    };
+    Ok(status.code().unwrap_or(1))
+}
+
+// ---- kubeconfig
+
+fn cluster_config(port: u16) -> Res<String> {
+    require_running()?;
+    let raw = output(&["exec", NAME, "cat", "/etc/rancher/k3s/k3s.yaml"])?;
+    rename(&raw, port)
+}
+
+/// k3s calls everything "default": give it our name and the published port.
+fn rename(raw: &str, port: u16) -> Res<String> {
+    let mut v: Value = serde_yaml::from_str(raw)?;
+    for list in ["clusters", "users", "contexts"] {
+        let item = v.get_mut(list).and_then(|l| l.get_mut(0)).ok_or("unexpected kubeconfig from the cluster")?;
+        item["name"] = CONTEXT.into();
+    }
+    v["clusters"][0]["cluster"]["server"] = format!("https://127.0.0.1:{port}").into();
+    v["contexts"][0]["context"]["cluster"] = CONTEXT.into();
+    v["contexts"][0]["context"]["user"] = CONTEXT.into();
+    v["current-context"] = CONTEXT.into();
+    Ok(serde_yaml::to_string(&v)?)
+}
+
+fn kubeconfig_path() -> Res<PathBuf> {
+    if let Some(list) = std::env::var_os("KUBECONFIG")
+        && let Some(first) = std::env::split_paths(&list).find(|p| !p.as_os_str().is_empty())
+    {
+        return Ok(first);
+    }
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok_or("cannot find your home folder")?;
+    Ok(PathBuf::from(home).join(".kube").join("config"))
+}
+
+/// Rewrite the kubeconfig, keeping a copy of what was there (`config.sasta-backup`).
+fn edit_config(path: &Path, change: impl FnOnce(Option<&str>) -> Res<String>) -> Res {
+    let old = match fs::read_to_string(path) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{}: {e}", path.display()).into()),
+    };
+    let new = change(old.as_deref()).map_err(|e| format!("{}: {e} (left unchanged)", path.display()))?;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    if old.is_some() {
+        let mut backup = path.as_os_str().to_owned();
+        backup.push(".sasta-backup");
+        fs::copy(path, backup)?;
+    }
+    let mut o = fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600); // it holds the admin key
+    o.open(path)?.write_all(new.as_bytes())?;
+    Ok(())
+}
+
+fn parse_config(old: Option<&str>) -> Res<Value> {
+    let v: Value = match old {
+        Some(t) => serde_yaml::from_str(t)?,
+        None => Value::Null,
+    };
+    Ok(match v {
+        Value::Null => {
+            let mut m = Mapping::new();
+            m.insert("apiVersion".into(), "v1".into());
+            m.insert("kind".into(), "Config".into());
+            Value::Mapping(m)
+        }
+        Value::Mapping(_) => v,
+        _ => return Err("not a kubeconfig".into()),
+    })
+}
+
+/// The entries of `list` that are not ours.
+fn others(v: &Value, list: &str) -> Vec<Value> {
+    v.get(list).and_then(Value::as_sequence).map(|s| s.iter().filter(|e| e.get("name").and_then(Value::as_str) != Some(CONTEXT)).cloned().collect()).unwrap_or_default()
+}
+
+/// Put our cluster into the user's kubeconfig and make it current; everything else stays.
+fn merge(old: Option<&str>, ours: &str) -> Res<String> {
+    let mut v = parse_config(old)?;
+    let new: Value = serde_yaml::from_str(ours)?;
+    for list in ["clusters", "users", "contexts"] {
+        let mut items = others(&v, list);
+        items.extend(new[list].as_sequence().cloned().unwrap_or_default());
+        v[list] = Value::Sequence(items);
+    }
+    v["current-context"] = CONTEXT.into();
+    Ok(serde_yaml::to_string(&v)?)
+}
+
+/// Take our cluster out again.
+fn remove(old: Option<&str>) -> Res<String> {
+    let mut v = parse_config(old)?;
+    for list in ["clusters", "users", "contexts"] {
+        v[list] = Value::Sequence(others(&v, list));
+    }
+    if v.get("current-context").and_then(Value::as_str) == Some(CONTEXT) {
+        v["current-context"] = "".into();
+    }
+    Ok(serde_yaml::to_string(&v)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const K3S: &str = "apiVersion: v1
+kind: Config
+clusters: [{name: default, cluster: {server: 'https://127.0.0.1:6443', certificate-authority-data: QQ==}}]
+users: [{name: default, user: {client-key-data: Qg==}}]
+contexts: [{name: default, context: {cluster: default, user: default}}]
+current-context: default
+";
+
+    #[test]
+    fn kubeconfig_keeps_other_clusters_and_can_be_undone() {
+        let mine = "apiVersion: v1\nkind: Config\nclusters: [{name: prod, cluster: {server: x}}]\ncontexts: [{name: prod, context: {cluster: prod}}]\nusers: []\ncurrent-context: prod\n";
+        let ours = rename(K3S, 7443).unwrap();
+        // merging twice does not duplicate us
+        let once = merge(Some(mine), &ours).unwrap();
+        let v: Value = serde_yaml::from_str(&merge(Some(&once), &ours).unwrap()).unwrap();
+        assert_eq!(v["clusters"].as_sequence().unwrap().len(), 2);
+        assert_eq!(v["clusters"][1]["cluster"]["server"], Value::from("https://127.0.0.1:7443"));
+        assert_eq!(v["contexts"][1]["context"]["user"], Value::from(CONTEXT));
+        assert_eq!(v["current-context"], Value::from(CONTEXT));
+        let back: Value = serde_yaml::from_str(&remove(Some(&once)).unwrap()).unwrap();
+        assert_eq!(back["clusters"].as_sequence().unwrap().len(), 1);
+        assert_eq!(back["current-context"], Value::from(""));
+        assert!(merge(Some("- not a config"), &ours).is_err());
+        assert!(merge(None, &ours).unwrap().contains("kind: Config"));
+    }
+
+    #[test]
+    fn kubectl_files_travel_on_stdin() {
+        let dir = std::env::temp_dir().join(format!("sasta-k8s-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.yaml"), dir.join("b.yaml"));
+        fs::write(&a, "kind: A").unwrap();
+        fs::write(&b, "kind: B").unwrap();
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let (args, text) = local_files(&s(&["apply", "-f", a.to_str().unwrap(), &format!("--filename={}", b.display()), "-n", "x"])).unwrap();
+        assert_eq!(args, s(&["apply", "-f", "-", "-n", "x"]));
+        assert_eq!(text.as_deref(), Some("kind: A\n---\nkind: B"));
+        // `logs -f` is "follow", and URLs are the cluster's business
+        assert_eq!(local_files(&s(&["logs", "-f", "web"])).unwrap(), (s(&["logs", "-f", "web"]), None));
+        assert_eq!(local_files(&s(&["apply", "-f", "https://x/y.yaml"])).unwrap().1, None);
+        assert!(local_files(&s(&["apply", "-f", "nope.yaml"])).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn args(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn nodes_are_privileged_keep_their_data_and_join_the_first() {
+        let o = options(&args(&["-p", "8080:80", "--nodes=3", "--version", "v1.36.6+k3s1"])).unwrap();
+        assert_eq!((o.nodes, o.image.as_deref()), (Some(3), Some("rancher/k3s:v1.36.6-k3s1")));
+        assert_eq!(image_of("1.35.10"), "rancher/k3s:v1.35.10-k3s1");
+        assert!(options(&args(&["--nodes", "0"])).is_err() && options(&args(&["--nodes", "11"])).is_err());
+        let server = run_args(1, IMAGE, &o, None);
+        let worker = run_args(2, IMAGE, &o, Some("t0k"));
+        let (s, w) = (server.join(" "), worker.join(" "));
+        assert!(s.contains("--privileged") && s.contains("-p 127.0.0.1:6443:6443 -p 8080:80") && s.contains("sasta-k8s-server:/var/lib/rancher/k3s") && s.contains("k3s server"));
+        assert!(w.contains("--name sasta-kubernetes-2") && w.contains("sasta-k8s-2-server:/var/lib/rancher/k3s") && w.contains("K3S_TOKEN=t0k") && w.contains("k3s agent") && !w.contains(":6443:6443"));
+        for a in [server, worker] {
+            assert!(matches!(docker_core::cli::parse(a), Ok(docker_core::cli::Command::Run(_))));
+        }
+    }
+
+    #[test]
+    fn ready_has_to_last() {
+        let (t, s) = (Instant::now(), Duration::from_secs);
+        let mut w = Steady::new(s(10));
+        assert!(!w.see(true, t) && !w.see(true, t + s(6)) && !w.see(false, t + s(8)));
+        assert!(!w.see(true, t + s(10)) && w.see(true, t + s(20)));
+        assert!(Steady::new(Duration::ZERO).see(true, t));
+    }
+
+    #[test]
+    fn nodes_are_told_from_other_containers() {
+        let list = "sasta-kubernetes-3|exited|k\nweb|running|nginx\nsasta-kubernetes|running|k\nsasta-kubernetes-old|running|k\n";
+        assert_eq!(parse_nodes(list).iter().map(|n| (n.n, n.running)).collect::<Vec<_>>(), [(1, true), (3, false)]);
+        assert_eq!(remembered_nodes(&args(&["sasta-k8s-node", "sasta-k8s-3-node"])), 3);
+        assert_eq!(remembered_nodes(&[]), 1);
+        assert_eq!(ready_count("a Ready control-plane 1m v1\nb NotReady <none> 1m v1\nc Ready,SchedulingDisabled <none> 1m v1"), 2);
+    }
+}

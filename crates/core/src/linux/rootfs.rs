@@ -90,6 +90,30 @@ pub struct Extras<'a> {
     pub tmpfs: &'a [String],
     /// `--shm-size` in MB
     pub shm_mb: Option<u64>,
+    /// `--privileged`: writable /sys and /sys/fs/cgroup, the host's device nodes.
+    pub privileged: bool,
+}
+
+struct Device {
+    path: PathBuf,
+    mode: u32,
+    dev: u64,
+}
+
+/// The character and block devices under `dir` (/dev/kmsg, /dev/fuse, disks, /dev/net/tun, ...).
+fn host_devices(dir: &Path, depth: u8) -> Vec<Device> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let mut out = vec![];
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let Ok(m) = fs::symlink_metadata(e.path()) else { continue };
+        let t = m.file_type();
+        if t.is_char_device() || t.is_block_device() {
+            out.push(Device { path: e.path(), mode: m.mode(), dev: m.rdev() });
+        } else if t.is_dir() && depth < 2 && e.file_name() != "pts" && e.file_name() != "shm" {
+            out.extend(host_devices(&e.path(), depth + 1));
+        }
+    }
+    out
 }
 
 /// Mount options for `--tmpfs`: what the user gave, or Docker's defaults (writable, no exec, no setuid).
@@ -119,9 +143,11 @@ pub fn enter(src: &Source, id: &str, rw: bool, volumes: &[Volume], extras: &Extr
         Source::Image(layers) => (mount_overlay(layers, id)?, extras.read_only),
         Source::Step { layers, upper, work } => (mount_step_overlay(layers, upper, work, id)?, false),
     };
+    let rootless = crate::registry::rootless();
+    // read the host's devices while its /dev is still visible
+    let devices = if extras.privileged && !rootless { host_devices(Path::new("/dev"), 0) } else { vec![] };
     let root_s = sys::path_str(&root);
     sys::mount(&root_s, &root_s, None, MS_BIND | MS_REC, None)?; // pivot_root needs a mount point
-    let rootless = crate::registry::rootless();
     if rootless {
         super::rootless::bind_devices(&root)?; // no mknod without real root: bind the host's nodes
     }
@@ -142,7 +168,13 @@ pub fn enter(src: &Source, id: &str, rw: bool, volumes: &[Volume], extras: &Extr
     // /sys, read-only like Docker: runtimes read CPU and cgroup facts from it (MongoDB's tcmalloc aborts without it).
     // Best effort: a rootless container may not be allowed to mount it.
     let _ = fs::create_dir_all("/sys");
-    let _ = sys::mount("sysfs", "/sys", Some("sysfs"), libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC, None);
+    // --privileged: writable, with the container's own cgroup tree (nested runtimes such as Kubernetes need both)
+    let sys_flags = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
+    let ro = if extras.privileged { 0 } else { libc::MS_RDONLY };
+    let _ = sys::mount("sysfs", "/sys", Some("sysfs"), sys_flags | ro, None);
+    if extras.privileged && !rootless {
+        sys::mount("cgroup2", "/sys/fs/cgroup", Some("cgroup2"), sys_flags, None)?;
+    }
     if read_only {
         // a read-only root directory needs somewhere to write; an image's /tmp is plain container storage, as in Docker
         sys::mount("tmpfs", "/tmp", Some("tmpfs"), 0, Some("size=64m"))?;
@@ -152,6 +184,13 @@ pub fn enter(src: &Source, id: &str, rw: bool, volumes: &[Volume], extras: &Extr
         for (name, major, minor) in [("null", 1, 3), ("zero", 1, 5), ("random", 1, 8), ("urandom", 1, 9), ("tty", 5, 0)] {
             sys::mknod_char(&format!("/dev/{name}"), major, minor)?;
         }
+    }
+    for d in &devices {
+        // best effort: what exists already (the five above) stays
+        if let Some(parent) = d.path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = sys::mknod(&sys::path_str(&d.path), d.mode, d.dev);
     }
     // a private devpts: the container creates its terminals here (and `tty`/ttyname work)
     fs::create_dir_all("/dev/pts").map_err(|e| Error::io("mkdir /dev/pts", e))?;

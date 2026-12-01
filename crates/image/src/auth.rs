@@ -52,7 +52,7 @@ fn write_all(root: &Path, all: &BTreeMap<String, Creds>) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn base64_decode(s: &str) -> Option<Vec<u8>> {
+pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
     let (mut out, mut acc, mut bits) = (vec![], 0u32, 0);
     for c in s.trim().trim_end_matches('=').bytes() {
         let v = ALPHABET.iter().position(|a| *a == c)? as u32;

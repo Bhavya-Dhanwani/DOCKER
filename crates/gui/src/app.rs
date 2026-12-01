@@ -9,7 +9,7 @@ use crate::{
     format::fmt_bytes,
     parse,
     state::{Cmd, Data, Kind, Level, Tab, Task, Toast, prune_toasts},
-    tabs::{containers, images, live, resources},
+    tabs::{containers, images, kubernetes, live, resources},
     usage,
     theme,
     worker::{self, Event, Worker, run_cli, run_steps},
@@ -41,6 +41,7 @@ pub struct App {
     iui: images::UiState,
     rui: resources::UiState,
     lui: live::UiState,
+    kui: kubernetes::UiState,
     groups_path: Option<PathBuf>,
     group_run: Option<GroupRun>,
     /// no group pruning before this moment (new containers may not be in `ps` yet)
@@ -64,7 +65,11 @@ impl App {
         App {
             w,
             rx,
-            tab: if std::env::var("SASTA_TAB").is_ok_and(|t| t == "live") { Tab::Live } else { Tab::Containers },
+            tab: match std::env::var("SASTA_TAB").as_deref() {
+                Ok("live") => Tab::Live,
+                Ok("kubernetes") => Tab::Kubernetes,
+                _ => Tab::Containers,
+            },
             dark,
             data,
             last: HashMap::new(),
@@ -80,6 +85,7 @@ impl App {
             iui: Default::default(),
             rui: Default::default(),
             lui: Default::default(),
+            kui: Default::default(),
             groups_path,
             group_run: None,
             prune_after: Instant::now(),
@@ -99,7 +105,7 @@ impl App {
 
     fn tab_kind(&self) -> Kind {
         match self.tab {
-            Tab::Containers | Tab::Live => Kind::Containers,
+            Tab::Containers | Tab::Live | Tab::Kubernetes => Kind::Containers,
             Tab::Images => Kind::Images,
             Tab::Volumes => Kind::Volumes,
             Tab::Networks => Kind::Networks,
@@ -192,6 +198,17 @@ impl App {
             Err(e) => {
                 self.data.errors.insert(kind, e);
             }
+        }
+    }
+
+    /// Like Docker Desktop: a cluster that was on when the PC or the VM stopped comes back when the app opens.
+    fn autostart_kubernetes(&mut self) {
+        if self.kui.checked || !self.data.is_loaded(Kind::Containers) || self.data.errors.contains_key(&Kind::Containers) {
+            return;
+        }
+        self.kui.checked = true;
+        if kubernetes::cluster(&self.data).is_some_and(|c| c.state != parse::State::Running) {
+            self.run_task(Task::new("Start Kubernetes", &["kubernetes", "enable"]));
         }
     }
 
@@ -353,6 +370,7 @@ impl App {
                     self.start_pull(n, vec![]);
                 }
                 Cmd::GroupDialog(imgs) => self.dialog = Some(Dialog::Group(GroupDialog::new(&imgs))),
+                Cmd::Console(title, args) => self.start_console(title, args, None, true),
                 Cmd::CatalogDialog => self.dialog = Some(Dialog::Catalog(Box::new(CatalogDialog::open()))),
                 Cmd::CopyNote(text, note) => {
                     ctx.copy_text(text);
@@ -452,6 +470,7 @@ impl App {
             (Tab::Volumes, "💾 Volumes", d.volumes.len().to_string()),
             (Tab::Networks, "🌐 Networks", d.networks.len().to_string()),
             (Tab::Live, "📈 Live", running.to_string()),
+            (Tab::Kubernetes, "⎈ Kubernetes", if kubernetes::cluster(d).is_some_and(|c| c.state == parse::State::Running) { "on".into() } else { "off".into() }),
         ];
         for (tab, label, count) in items {
             let text = RichText::new(format!("{label}   {count}")).size(15.0);
@@ -519,6 +538,7 @@ impl eframe::App for App {
         }
         self.minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         self.tick();
+        self.autostart_kubernetes();
         ctx.request_repaint_after(Duration::from_millis(500));
 
         egui::SidePanel::left("nav").exact_width(190.0).resizable(false).show(ctx, |ui| self.sidebar(ui));
@@ -562,6 +582,9 @@ impl eframe::App for App {
                 Tab::Volumes => resources::volumes(ui, &self.data, &mut self.rui, &mut cmds),
                 Tab::Networks => resources::networks(ui, &self.data, &mut self.rui, &mut cmds),
                 Tab::Live => live::show(ui, &self.data, &mut self.lui),
+                Tab::Kubernetes => {
+                    ui.add_enabled_ui(self.data.native.is_none(), |ui| kubernetes::show(ui, &self.data, &mut self.kui, &mut cmds));
+                }
             }
         });
         if retry {

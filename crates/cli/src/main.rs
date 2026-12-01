@@ -5,6 +5,8 @@ mod compose;
 mod emulation;
 mod extra;
 mod format;
+mod kube_proxy;
+mod kubernetes;
 mod swarm;
 mod vm;
 
@@ -75,6 +77,18 @@ fn run(mut args: Vec<String>) -> ExitCode {
     if args.first().is_some_and(|a| a == "catalog") {
         return match catalog::run(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("docker: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    // the local Kubernetes cluster: runs here and calls `docker` for each step (kubeconfig and files live on this computer)
+    if args.first().is_some_and(|a| a == "kubernetes" || a == "kubectl") {
+        // ... except the forwarder that puts services on localhost: it runs beside the engine
+        let in_vm = !cfg!(target_os = "linux") && args.get(1).is_some_and(|a| a == "__proxy");
+        return match if in_vm { vm::forward_args(args) } else { kubernetes::run(&args) } {
+            Ok(code) => ExitCode::from(code as u8),
             Err(e) => {
                 eprintln!("docker: {e}");
                 ExitCode::FAILURE

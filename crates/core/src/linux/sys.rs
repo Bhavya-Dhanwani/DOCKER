@@ -49,6 +49,15 @@ pub fn mknod_char(path: &str, major: u32, minor: u32) -> Result<()> {
     check(r as i64, || format!("chmod {path}"))
 }
 
+/// Recreate a device node (`mode` carries the type bits).
+pub fn mknod(path: &str, mode: u32, dev: u64) -> Result<()> {
+    let p = cstr(path);
+    let r = unsafe { libc::mknod(p.as_ptr(), mode as libc::mode_t, dev as libc::dev_t) };
+    check(r as i64, || format!("mknod {path}"))?;
+    let r = unsafe { libc::chmod(p.as_ptr(), (mode & 0o7777) as libc::mode_t) };
+    check(r as i64, || format!("chmod {path}"))
+}
+
 /// fork() whose child (and only the child) is PID 1 of a new pid namespace.
 /// Unlike unshare(CLONE_NEWPID) + fork(), the caller stays in its own pid namespace and can still start threads.
 pub fn fork_newpid() -> Result<Fork> {

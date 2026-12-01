@@ -50,6 +50,12 @@ impl Cgroup {
         }
         // make sure the controllers are delegated to children (best effort, may already be on)
         let _ = fs::write(format!("{ROOT}/cgroup.subtree_control"), "+memory +cpu +pids");
+        if cfg.privileged {
+            // a nested runtime (Kubernetes) expects these too; one by one, as a kernel may lack some
+            for c in ["+cpuset", "+io", "+hugetlb"] {
+                let _ = fs::write(format!("{ROOT}/cgroup.subtree_control"), c);
+            }
+        }
         let d = dir(id);
         fs::create_dir(&d).map_err(|e| Error::io(format!("create {}", d.display()), e))?;
         let cg = Cgroup(d); // Drop cleans up from here on
@@ -115,6 +121,16 @@ impl Cgroup {
     }
 }
 
+/// Remove a cgroup and the ones a privileged container made inside it (only directories can be removed).
+fn remove_tree(d: &std::path::Path) -> bool {
+    for e in fs::read_dir(d).into_iter().flatten().flatten() {
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            remove_tree(&e.path());
+        }
+    }
+    fs::remove_dir(d).is_ok()
+}
+
 impl Drop for Cgroup {
     fn drop(&mut self) {
         if self.0.as_os_str().is_empty() {
@@ -122,7 +138,7 @@ impl Drop for Cgroup {
         }
         // the kernel tears a cgroup down asynchronously after its last process exits: retry briefly
         for _ in 0..50 {
-            if fs::remove_dir(&self.0).is_ok() {
+            if remove_tree(&self.0) {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));

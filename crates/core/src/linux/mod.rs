@@ -44,6 +44,8 @@ struct Plan {
     /// Image/Dockerfile USER; empty = root.
     user: String,
     security: Security,
+    /// `--privileged`: own cgroup namespace with a writable /sys, and the host's devices.
+    privileged: bool,
     health: Option<docker_image::Health>,
     /// `--hostname` (default `container`).
     hostname: Option<String>,
@@ -57,7 +59,7 @@ struct Plan {
 impl Plan {
     /// The per-container options that only matter once the root is set up.
     fn extras(&self) -> rootfs::Extras<'_> {
-        rootfs::Extras { read_only: self.read_only, tmpfs: &self.tmpfs, shm_mb: self.shm_mb }
+        rootfs::Extras { read_only: self.read_only, tmpfs: &self.tmpfs, shm_mb: self.shm_mb, privileged: self.privileged }
     }
 }
 
@@ -113,6 +115,7 @@ fn plan(cfg: &Config) -> Result<Plan> {
             volumes: resolve_volumes(cfg)?,
             user: cfg.user.clone().unwrap_or_default(),
             security: security::resolve(cfg)?,
+            privileged: cfg.privileged,
             health: cfg.health.clone(),
             hostname: cfg.hostname.clone(),
             init: cfg.init,
@@ -169,6 +172,7 @@ fn plan(cfg: &Config) -> Result<Plan> {
         volumes,
         user: cfg.user.clone().unwrap_or_else(|| meta.user.clone()),
         security: security::resolve(cfg)?,
+        privileged: cfg.privileged,
         health: if cfg.no_healthcheck { None } else { cfg.health.clone().or_else(|| meta.healthcheck.clone()) },
         hostname: cfg.hostname.clone(),
         init: cfg.init,
@@ -237,6 +241,7 @@ pub fn run_step(s: &Step) -> Result<i32> {
         volumes: s.volumes.to_vec(),
         user: s.user.into(),
         security: Security::default(),
+        privileged: false,
         health: None,
         hostname: None,
         init: false,
@@ -594,6 +599,9 @@ fn child(plan: &Plan, id: &str, rw: bool, gate: OwnedFd, net: ChildNet, tty: Opt
     if net.mode != Network::Host {
         ns |= libc::CLONE_NEWNET;
     }
+    if plan.privileged && !registry::rootless() {
+        ns |= libc::CLONE_NEWCGROUP; // we are already in the container's cgroup: it becomes the root of what we see
+    }
     sys::unshare(ns)?;
     match (net.mode, net.ip) {
         (Network::Bridge, ip) if ip.is_some() || net.helper => {
@@ -633,7 +641,11 @@ pub fn stats(id: &str) -> Option<Stats> {
     Some(Stats {
         mem_bytes: read("memory.current")?.trim().parse().ok()?,
         cpu_ms: cpu_us / 1000,
-        procs: read("cgroup.procs")?.lines().count() as u32,
+        // a privileged container keeps its processes in child cgroups: then only the (recursive) task count knows them
+        procs: match read("cgroup.procs")?.lines().count() as u32 {
+            0 => read("pids.current").and_then(|t| t.trim().parse().ok()).unwrap_or(0),
+            n => n,
+        },
         disk_bytes,
     })
 }

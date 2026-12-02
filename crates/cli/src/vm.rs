@@ -106,7 +106,27 @@ fn ensure_up(d: &Driver) -> Res {
 /// The VM just started: bring back the containers that have a restart policy (an older engine in the VM
 /// does not know the command, hence nothing is reported).
 fn resume(d: &Driver) {
+    start_udp_relay(); // for a cluster that comes back; with none it ends by itself
     let _ = proc(&d.docker_argv(&["__resume".into()])).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
+/// Windows and macOS: start the process that carries the cluster's UDP services to this computer (a second one
+/// notices the first and leaves; it ends by itself a minute after the cluster is gone). It runs from a copy of this
+/// program, so that an update can replace the original.
+pub fn start_udp_relay() {
+    if cfg!(target_os = "linux") {
+        return;
+    }
+    let dir = registry::data_dir().join("bin");
+    let copy = dir.join(format!("sasta-udp-relay{}", std::env::consts::EXE_SUFFIX));
+    let Ok(me) = std::env::current_exe() else { return };
+    let _ = fs::create_dir_all(&dir);
+    let _ = fs::copy(me, &copy); // fails while an earlier relay runs from it: that one will do
+    let mut c = Proc::new(&copy);
+    c.args(["kubernetes", "__udp-relay"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // CREATE_NO_WINDOW
+    let _ = spawn_detached(&mut c);
 }
 
 /// Start a long-lived child without letting it hold on to our stdio.

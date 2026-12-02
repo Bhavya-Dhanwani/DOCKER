@@ -78,10 +78,10 @@ pub fn show(ui: &mut Ui, data: &Data, st: &mut UiState, out: &mut Vec<Cmd>) {
             if ui.add(egui::DragValue::new(&mut want).range(1..=10)).on_hover_text("Each extra node costs a few hundred MB of RAM").changed() {
                 st.nodes = want;
             }
-            let mut ingress = st.ingress.unwrap_or_else(|| remembered(data, "ingress"));
+            let mut ingress = st.ingress.unwrap_or_else(|| remembered(data, "ingress-nginx") || remembered(data, "ingress-traefik"));
             let mut metrics = st.metrics.unwrap_or_else(|| !remembered(data, "no-metrics"));
             ui.add_enabled_ui(!running, |ui| {
-                if ui.checkbox(&mut ingress, "Ingress").on_hover_text("Traefik on localhost:80 and :443. Costs extra memory. Disable the cluster to change it").changed() {
+                if ui.checkbox(&mut ingress, "Ingress").on_hover_text("ingress-nginx on localhost:80 and :443. Costs extra memory. Disable the cluster to change it").changed() {
                     st.ingress = Some(ingress);
                 }
                 if ui.checkbox(&mut metrics, "Metrics").on_hover_text("metrics-server, for kubectl top. Disable the cluster to change it").changed() {

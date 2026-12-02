@@ -12,7 +12,7 @@ terminals (`run -it`, `exec -it`), `docker update`, Swarm-lite (single node), ro
 Windows and macOS forwarding into a hidden Linux VM, the `Sasta Docker` desktop GUI, and the node, postgres, redis, nginx, python and mariadb images.
 
 **Remaining:**
-- Kubernetes (k3s in privileged containers, `docker kubernetes`, 1-10 nodes): run only on Windows ARM64 (WSL2, and the same Linux commands inside it); Intel Linux, Intel Windows and macOS compile but were not run; UDP services do not reach Windows (WSL forwards TCP only); ingress-nginx annotations go through Traefik's compatibility layer, which differs from nginx in places; the Linux and macOS installers were run only inside that Linux (the macOS package step not at all)
+- Kubernetes (k3s in privileged containers, `docker kubernetes`, 1-10 nodes): run only on Windows ARM64 (WSL2, and the same Linux commands inside it); Intel Linux, Intel Windows and macOS compile but were not run; `--ingress` is ingress-nginx 1.15.1, whose project no longer releases fixes; the UDP relay was run on Windows only; the Linux and macOS installers were run only inside that Linux (the macOS package step not at all)
 - `docker buildx build --platform a,b --push`: tested building `amd64` on an ARM64 PC and pushing to a local registry; `arm64` on an Intel PC (qemu-aarch64) compiles but was not run; `FROM --platform=` for a stage that is neither the host's nor the target's CPU, `--load` of a foreign platform and `--output` types are not supported
 - macOS: the engine has run on a Mac (author's own run); Kubernetes, `buildx --platform` and the newest changes have not
 - The GUI was clicked through on Windows (every tab, dialog and button); it has no Swarm, compose or rootless views, and has not been run on Linux or macOS

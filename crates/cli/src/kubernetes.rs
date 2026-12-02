@@ -4,7 +4,7 @@
 //! the first one the control plane (which also runs pods), the others workers.
 //! Every step is an ordinary `docker` command run through this same binary, so Windows and macOS reach the VM the
 //! usual way; only the kubeconfig and the files given to `kubectl -f` are handled on this computer.
-use crate::{kube_deploy, kube_proxy};
+use crate::{kube_deploy, kube_proxy, udp_tunnel};
 use serde_yaml::{Mapping, Value};
 use std::{
     error::Error,
@@ -57,25 +57,40 @@ printf 'apiVersion: networking.k8s.io/v1\\nkind: IngressClass\\nmetadata:\\n  na
 const NO_NGINX_COMPAT: &str = "rm -f $M/sasta-traefik.yaml $M/sasta-nginx-class.yaml; ";
 /// Marker volumes: what `enable` was asked for, so that `disable` + `enable` brings the same cluster back
 /// (`reset` removes them with the data).
-const INGRESS: &str = "sasta-k8s-opt-ingress";
+const INGRESS: &str = "sasta-k8s-opt-ingress-nginx";
+const TRAEFIK_INGRESS: &str = "sasta-k8s-opt-ingress-traefik";
+/// What `--ingress` installs: the very ingress-nginx people use on kind and Docker Desktop, so every annotation
+/// means the same. (Its project stopped releasing in 2026: `--ingress=traefik` is the maintained alternative.)
+const NGINX_MANIFEST: &str = "https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.15.1/deploy/static/provider/cloud/deploy.yaml";
 /// metrics-server is on unless this exists (HPA and `kubectl top` need it, and it is small).
 const NO_METRICS: &str = "sasta-k8s-opt-no-metrics";
 const VERSION: &str = "sasta-k8s-opt-version-";
 /// The cluster had ingress at some point: the Helm controller stays, because only it can uninstall Traefik.
 const HELM: &str = "sasta-k8s-opt-helm";
 
-/// Optional parts. Ingress is off unless asked for (Traefik and the Helm controller cost about 1 GB of RAM and disk).
+/// Optional parts. Ingress is off unless asked for: it costs memory and disk.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Addons {
-    /// Traefik on 127.0.0.1:80 and :443 (needs the Helm controller, which installs it).
-    ingress: bool,
+    /// On 127.0.0.1:80 and :443.
+    ingress: Ingress,
     /// metrics-server: `kubectl top` and autoscaling. On unless turned off.
     metrics: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum Ingress {
+    #[default]
+    Off,
+    /// ingress-nginx, applied once the cluster runs.
+    Nginx,
+    /// k3s's own (needs the Helm controller, which installs it).
+    Traefik,
+}
+
 fn server_command(a: Addons, had_ingress: bool) -> String {
-    let mut c = format!("{STORAGE_CLASSES}{}{SERVER}", if a.ingress { NGINX_COMPAT } else { NO_NGINX_COMPAT });
-    if !a.ingress {
+    let traefik = a.ingress == Ingress::Traefik;
+    let mut c = format!("{STORAGE_CLASSES}{}{SERVER}", if traefik { NGINX_COMPAT } else { NO_NGINX_COMPAT });
+    if !traefik {
         c.push_str(" --disable=traefik");
         if !had_ingress {
             c.push_str(" --disable-helm-controller");
@@ -88,7 +103,9 @@ fn server_command(a: Addons, had_ingress: bool) -> String {
 }
 
 fn remembered_addons(volumes: &[String]) -> Addons {
-    Addons { ingress: volumes.iter().any(|v| v == INGRESS), metrics: !volumes.iter().any(|v| v == NO_METRICS) }
+    let has = |name: &str| volumes.iter().any(|v| v == name);
+    let ingress = if has(INGRESS) { Ingress::Nginx } else if has(TRAEFIK_INGRESS) { Ingress::Traefik } else { Ingress::Off };
+    Addons { ingress, metrics: !has(NO_METRICS) }
 }
 
 fn remembered_image(volumes: &[String]) -> Option<String> {
@@ -101,7 +118,7 @@ const LEAN: &str = "GOGC=50";
 const USAGE: &str = "\
 usage:
   docker kubernetes enable [--nodes 1-10] [--version v1.36.6] [-p [ip:]host:port]... [--api-port 6443]
-                           [--image rancher/k3s:<tag>] [--ingress|--no-ingress] [--metrics|--no-metrics]
+                           [--image rancher/k3s:<tag>] [--ingress|--ingress=traefik|--no-ingress] [--metrics|--no-metrics]
                            (metrics-server is on by default; ingress is off)
                            (--nodes also adds or removes nodes of a running cluster)
   docker kubernetes status
@@ -133,6 +150,14 @@ pub fn run(args: &[String]) -> Res<i32> {
         }
         // internal: the process that puts services on localhost (runs beside the engine)
         Some("__proxy") => kube_proxy::start().map(|()| 0),
+        // internal: runs on the computer itself (Windows, macOS)
+        Some("__udp-relay") => {
+            // one at a time: whoever holds this port is the relay
+            if let Ok(_only) = std::net::TcpListener::bind(("127.0.0.1", udp_tunnel::PORT + 1)) {
+                udp_tunnel::relay(([127, 0, 0, 1], udp_tunnel::PORT).into(), Duration::from_secs(2));
+            }
+            Ok(0)
+        }
         Some("__proxy-run") => kube_proxy::serve(NAME, || output(&["exec", NAME, "cat", "/etc/rancher/k3s/k3s.yaml"])).map(|()| 0),
         None | Some("help" | "--help" | "-h") => {
             println!("{USAGE}");
@@ -233,7 +258,7 @@ struct Options {
     ports: Vec<String>,
     api_port: Option<u16>,
     image: Option<String>,
-    ingress: Option<bool>,
+    ingress: Option<Ingress>,
     metrics: Option<bool>,
 }
 
@@ -248,8 +273,14 @@ fn options(args: &[String]) -> Res<Options> {
         let mut value = || inline.clone().or_else(|| it.next().cloned()).ok_or_else(|| format!("{flag} needs a value"));
         match flag {
             "--nodes" => o.nodes = Some(value()?.parse().ok().filter(|n| (1..=MAX_NODES).contains(n)).ok_or_else(|| format!("--nodes needs a number from 1 to {MAX_NODES}"))?),
-            "--ingress" => o.ingress = Some(true),
-            "--no-ingress" => o.ingress = Some(false),
+            "--ingress" => {
+                o.ingress = Some(match inline.as_deref() {
+                    None | Some("nginx") => Ingress::Nginx,
+                    Some("traefik") => Ingress::Traefik,
+                    Some(other) => return Err(format!("--ingress is nginx or traefik, not {other:?}").into()),
+                })
+            }
+            "--no-ingress" => o.ingress = Some(Ingress::Off),
             "--metrics" => o.metrics = Some(true),
             "--no-metrics" => o.metrics = Some(false),
             "-p" | "--publish" => o.ports.push(value()?),
@@ -367,8 +398,15 @@ fn enable(args: &[String]) -> Res<i32> {
     // only call it ready after it has stayed ready past that
     let returning = server.is_none_or(|s| !s.running) && had.contains(&volume_name(1, "server"));
     wait_nodes(want, if returning { Duration::from_secs(12) } else { Duration::ZERO })?;
-    if !addons.ingress && had.iter().any(|v| v == HELM) {
+    if addons.ingress != Ingress::Traefik && had.iter().any(|v| v == HELM) {
         remove_ingress()?;
+    }
+    if addons.ingress != Ingress::Nginx && was.ingress == Ingress::Nginx {
+        println!("Removing ingress-nginx...");
+        wait_for("ingress-nginx", || output(&["exec", NAME, "kubectl", "delete", "-f", NGINX_MANIFEST, "--ignore-not-found"]).map(|_| ()))?;
+    }
+    if addons.ingress == Ingress::Nginx {
+        install_nginx()?;
     }
     if !added.is_empty() {
         let images = loaded_images()?;
@@ -380,6 +418,7 @@ fn enable(args: &[String]) -> Res<i32> {
         }
     }
     output(&["kubernetes", "__proxy"])?;
+    crate::vm::start_udp_relay();
     let path = kubeconfig_path()?;
     let ours = cluster_config(api_port()?)?;
     edit_config(&path, |old| merge(old, &ours))?;
@@ -390,14 +429,14 @@ fn enable(args: &[String]) -> Res<i32> {
 
 fn remember(had: &[String], addons: Addons, image: &str) -> Res {
     let version = image.strip_prefix("rancher/k3s:").map(|tag| format!("{VERSION}{tag}"));
-    for (name, wanted) in [(INGRESS, addons.ingress), (NO_METRICS, !addons.metrics)] {
+    for (name, wanted) in [(INGRESS, addons.ingress == Ingress::Nginx), (TRAEFIK_INGRESS, addons.ingress == Ingress::Traefik), (NO_METRICS, !addons.metrics)] {
         match (wanted, had.iter().any(|v| v == name)) {
             (true, false) => drop(output(&["volume", "create", name])?),
             (false, true) => drop(output(&["volume", "rm", name])?),
             _ => {}
         }
     }
-    if addons.ingress && !had.iter().any(|v| v == HELM) {
+    if addons.ingress == Ingress::Traefik && !had.iter().any(|v| v == HELM) {
         output(&["volume", "create", HELM])?;
     }
     for old in had.iter().filter(|v| v.starts_with(VERSION) && Some(*v) != version.as_ref()) {
@@ -409,6 +448,14 @@ fn remember(had: &[String], addons: Addons, image: &str) -> Res {
         output(&["volume", "create", &v])?;
     }
     Ok(())
+}
+
+/// ingress-nginx as its project publishes it, and wait until it takes requests (and Ingress objects: it also
+/// registers a check that refuses them while it is down).
+fn install_nginx() -> Res {
+    println!("Installing ingress-nginx (the first time downloads about 120 MB)...");
+    wait_for("ingress-nginx", || output(&["exec", NAME, "kubectl", "apply", "-f", NGINX_MANIFEST]).map(|_| ()))?;
+    wait_for("ingress-nginx", || output(&["exec", NAME, "kubectl", "-n", "ingress-nginx", "rollout", "status", "deployment/ingress-nginx-controller", "--timeout=5s"]).map(|_| ()))
 }
 
 /// Take Traefik out. k3s starts its own uninstall, but a cluster that is just coming back restarts itself in the
@@ -874,16 +921,21 @@ current-context: default
         let removed = server_command(Addons::default(), true);
         assert!(removed.contains("--disable=traefik") && !removed.contains("helm"), "{removed}");
         assert!(off.contains("--disable=traefik") && off.contains("--disable-helm-controller") && off.contains("--disable=metrics-server"));
-        let on = server_command(Addons { ingress: true, metrics: true }, false);
+        let nginx = server_command(Addons { ingress: Ingress::Nginx, metrics: true }, false);
+        assert!(nginx.contains("--disable=traefik") && !nginx.contains("kubernetesIngressNGINX"));
+        let on = server_command(Addons { ingress: Ingress::Traefik, metrics: true }, false);
         assert!(!on.contains("--disable=traefik") && !on.contains("--disable=metrics-server"), "{on}");
         assert!(on.contains("gp3") && on.contains("kubernetesIngressNGINX") && !off.contains("kubernetesIngressNGINX"));
         let v = args(&[INGRESS, "sasta-k8s-opt-version-v1.36.6-k3s1", "sasta-k8s-node"]);
-        assert_eq!(remembered_addons(&v), Addons { ingress: true, metrics: true });
+        assert_eq!(remembered_addons(&v), Addons { ingress: Ingress::Nginx, metrics: true });
+        assert_eq!(remembered_addons(&args(&[TRAEFIK_INGRESS])).ingress, Ingress::Traefik);
+        assert_eq!(options(&args(&["--ingress=traefik"])).unwrap().ingress, Some(Ingress::Traefik));
+        assert!(options(&args(&["--ingress=apache"])).is_err());
         assert!(!remembered_addons(&args(&[NO_METRICS])).metrics);
         assert!(!Addons::default().metrics); // the type's default is "nothing extra"; `enable` decides from the volumes
         assert_eq!(remembered_image(&v).as_deref(), Some("rancher/k3s:v1.36.6-k3s1"));
         let o = options(&args(&["--ingress", "--no-metrics"])).unwrap();
-        assert_eq!((o.ingress, o.metrics), (Some(true), Some(false)));
+        assert_eq!((o.ingress, o.metrics), (Some(Ingress::Nginx), Some(false)));
     }
 
     #[test]

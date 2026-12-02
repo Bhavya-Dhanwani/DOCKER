@@ -361,6 +361,12 @@ pub fn serve(node_name: &str, kubeconfig: impl Fn() -> Res<String>) -> Res {
     crate::mirror::start(crate::kubernetes::NETWORK, &dir().join("images"), |authorization| {
         crate::kubernetes::mirror_passwords().iter().any(|p| crate::mirror::credential(p) == authorization)
     });
+    // Windows and macOS get UDP services through this (their VM forwards only TCP)
+    let datagrams = Arc::new(std::sync::Mutex::new(Vec::new()));
+    match TcpListener::bind((Ipv4Addr::LOCALHOST, crate::udp_tunnel::PORT)) {
+        Ok(l) => crate::udp_tunnel::serve(l, datagrams.clone()),
+        Err(e) => println!("cannot open the UDP tunnel: {e}"),
+    }
     let mut open: Vec<Forward> = vec![];
     let mut busy: HashSet<(u16, bool)> = HashSet::new(); // ports somebody else holds: say so once
     let mut certs = None;
@@ -429,6 +435,9 @@ pub fn serve(node_name: &str, kubeconfig: impl Fn() -> Res<String>) -> Res {
             }
             Some(None) => certs = None, // the API server is restarting, or the cluster was recreated
             None => {}
+        }
+        if let Ok(mut list) = datagrams.lock() {
+            *list = open.iter().filter(|f| f.udp).map(|f| f.port).collect();
         }
         if let Some(c) = &certs {
             images.sync(node_name, &address, c);

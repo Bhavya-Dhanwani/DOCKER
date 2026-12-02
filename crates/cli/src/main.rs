@@ -11,6 +11,7 @@ mod kubectl;
 mod kubernetes;
 mod mirror;
 mod swarm;
+mod udp_tunnel;
 mod vm;
 
 use docker_core::cli::{self, Command};

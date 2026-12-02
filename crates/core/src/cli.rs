@@ -27,6 +27,7 @@ usage:
   docker system df
   docker container prune     remove all exited containers
   docker build -t <name[:tag]> [-f <Dockerfile>] [--build-arg K=V] [--target <stage>] [--no-cache] <context>
+  docker buildx build --platform linux/amd64,linux/arm64 --push -t <name[:tag]> <context>   one tag for several CPUs
   docker pull [--platform os/arch] <image[:tag]|image@sha256:digest>
   docker emulation enable|disable|status   run Intel (x86-64) images on an ARM64 engine; also automatic for images with no ARM64 build
   docker push <image>
@@ -284,8 +285,11 @@ pub struct BuildArgs {
     pub labels: Vec<(String, String)>,
     /// `--secret id=<id>,src=<file>`: (id, file) pairs for `RUN --mount=type=secret`.
     pub secrets: Vec<(String, String)>,
-    /// `--platform os/arch`: only the host platform can be built.
+    /// `--platform os/arch[,os/arch...]`: the CPUs to build for. Another CPU than this machine's needs emulation
+    /// (switched on by `docker buildx build`); several need `--push`.
     pub platform: Option<String>,
+    /// `--push`: publish the image under `-t` when it is built (for several platforms, one tag over all of them).
+    pub push: bool,
     /// `-q`: print only the image id.
     pub quiet: bool,
     pub context: String,
@@ -647,17 +651,21 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command> {
 fn resolve_alias(name: Option<String>, mut rest: Vec<String>) -> (Option<String>, Vec<String>) {
     let group = name.clone().unwrap_or_default();
     if group == "buildx" && rest.first().is_some_and(|s| s == "build") {
-        // `docker buildx build` is our one builder; its output flags mean nothing here
-        let flags = ["--load", "--push-none"];
+        // `docker buildx build` is our one builder: its progress options mean nothing here
         let mut it = rest.into_iter().skip(1);
         let mut kept = vec![];
         while let Some(a) = it.next() {
             match a.as_str() {
-                f if flags.contains(&f) => {}
-                "--progress" | "--platform" => {
+                "--progress" => {
                     it.next();
                 }
-                f if f.starts_with("--progress=") || f.starts_with("--platform=") => {}
+                f if f.starts_with("--progress=") => {}
+                // `--platform a --platform b` is `--platform a,b`
+                "--platform" => {
+                    let v = it.next().unwrap_or_default();
+                    kept.push(a);
+                    kept.push(v);
+                }
                 _ => kept.push(a),
             }
         }
@@ -949,8 +957,16 @@ fn parse_build(args: Vec<String>) -> Result<BuildArgs> {
             "-f" | "--file" => b.file = Some(value("a Dockerfile path")?),
             "--no-cache" => b.no_cache = true,
             "--target" => b.target = Some(value("a stage name")?),
-            "--platform" => b.platform = Some(value("os/arch")?),
+            // `--platform a --platform b` (buildx) means both
+            "--platform" => {
+                let v = value("os/arch")?;
+                b.platform = Some(match b.platform.take() {
+                    Some(earlier) => format!("{earlier},{v}"),
+                    None => v,
+                });
+            }
             "-q" | "--quiet" => b.quiet = true,
+            "--push" => b.push = true,
             "--pull" | "--rm" | "--force-rm" | "--load" => {} // accepted, nothing to do
             "--progress" | "--provenance" | "--sbom" => drop(value("a value")?), // accepted, ignored
             "--label" => {
@@ -1595,6 +1611,15 @@ impl Command {
                 if let Some(t) = &b.target {
                     a.extend([s("--target"), t.clone()]);
                 }
+                if let Some(p) = &b.platform {
+                    a.extend([s("--platform"), p.clone()]);
+                }
+                for (k, v) in &b.labels {
+                    a.extend([s("--label"), format!("{k}={v}")]);
+                }
+                if b.push {
+                    a.push(s("--push"));
+                }
                 a.push(b.context.clone());
                 a
             }
@@ -1837,6 +1862,7 @@ mod tests {
                 labels: vec![],
                 secrets: vec![],
                 platform: None,
+                push: false,
                 quiet: false,
                 context: ".".into()
             })
@@ -1928,7 +1954,14 @@ mod tests {
     #[test]
     fn group_aliases_and_new_commands() {
         assert_eq!(p("container ls -a").unwrap(), Command::Ps { all: true });
-        assert_eq!(p("buildx build --load --progress=plain --platform linux/arm64 -t a:1 .").unwrap(), p("build -t a:1 .").unwrap());
+        assert_eq!(p("buildx build --load --progress=plain -t a:1 .").unwrap(), p("build -t a:1 .").unwrap());
+        let Command::Build(m) = p("buildx build --platform linux/amd64,linux/arm64 --push -t r/a:1 .").unwrap() else { panic!() };
+        assert_eq!((m.platform.as_deref(), m.push), (Some("linux/amd64,linux/arm64"), true));
+        let Command::Build(m) = p("buildx build --platform linux/amd64 --platform linux/arm64 -t r/a:1 .").unwrap() else { panic!() };
+        assert_eq!(m.platform.as_deref(), Some("linux/amd64,linux/arm64"));
+        // what a Windows or macOS host sends into the VM keeps the platforms and --push
+        let sent = Command::Build(m).to_args().join(" ");
+        assert!(sent.contains("--platform linux/amd64,linux/arm64"), "{sent}");
         assert_eq!(p("container rm -f web").unwrap(), Command::Rm { force: true, id: "web".into() });
         assert_eq!(p("container prune").unwrap(), Command::ContainerPrune);
         assert_eq!(p("image ls").unwrap(), Command::Images);

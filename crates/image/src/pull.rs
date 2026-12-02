@@ -68,6 +68,12 @@ pub fn pull(store: &Store, r: &Reference, say: &mut dyn FnMut(String)) -> Result
 
 /// `pull` for an explicit `os/arch` (`--platform`); None = this host's architecture. `r` may be a digest reference.
 pub fn pull_for(store: &Store, r: &Reference, platform: Option<&str>, say: &mut dyn FnMut(String)) -> Result<ImageMeta> {
+    pull_into(store, r, platform, r, say)
+}
+
+/// `pull_for`, recording the image under `save_as` (a build for another CPU keeps its base images apart from the
+/// ones of this machine's CPU).
+pub fn pull_into(store: &Store, r: &Reference, platform: Option<&str>, save_as: &Reference, say: &mut dyn FnMut(String)) -> Result<ImageMeta> {
     let (os, arch) = match platform {
         Some(p) => parse_platform(p)?,
         None => ("linux".to_string(), host_arch().to_string()),
@@ -137,8 +143,8 @@ pub fn pull_for(store: &Store, r: &Reference, platform: Option<&str>, say: &mut 
     }
 
     let meta = meta_from_config(&r.display(), layers, &cfg_bytes)?;
-    store.save(r, &meta)?;
-    crate::info::record(store, r, Some(cfg.digest.clone()), Some(manifest_digest), &cfg_bytes);
+    store.save(save_as, &meta)?;
+    crate::info::record(store, save_as, Some(cfg.digest.clone()), Some(manifest_digest), &cfg_bytes);
     Ok(meta)
 }
 

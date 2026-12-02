@@ -65,6 +65,12 @@ impl Reference {
         Ok(Reference { registry, repo, tag: tag.to_string() })
     }
 
+    /// The key a build for another CPU is stored under (`app:1` -> `app:1--arm64`), so it does not replace
+    /// the image of this machine's CPU that has the same name.
+    pub fn with_arch(&self, arch: &str) -> Reference {
+        Reference { tag: format!("{}--{arch}", self.tag), ..self.clone() }
+    }
+
     /// Pinned by content digest (`tag` holds `sha256:...`) rather than a movable tag.
     pub fn is_digest(&self) -> bool {
         self.tag.starts_with("sha256:")
@@ -93,6 +99,13 @@ mod tests {
     fn p(s: &str) -> (String, String, String) {
         let r = Reference::parse(s).unwrap();
         (r.registry, r.repo, r.tag)
+    }
+
+    #[test]
+    fn other_cpus_get_their_own_key() {
+        let r = Reference::parse("localhost:5000/app:1").unwrap().with_arch("amd64");
+        assert_eq!((r.repo.as_str(), r.tag.as_str()), ("app", "1--amd64"));
+        assert_eq!(r.display(), "localhost:5000/app:1--amd64");
     }
 
     #[test]

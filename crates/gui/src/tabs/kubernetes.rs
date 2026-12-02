@@ -79,7 +79,7 @@ pub fn show(ui: &mut Ui, data: &Data, st: &mut UiState, out: &mut Vec<Cmd>) {
                 st.nodes = want;
             }
             let mut ingress = st.ingress.unwrap_or_else(|| remembered(data, "ingress"));
-            let mut metrics = st.metrics.unwrap_or_else(|| remembered(data, "metrics"));
+            let mut metrics = st.metrics.unwrap_or_else(|| !remembered(data, "no-metrics"));
             ui.add_enabled_ui(!running, |ui| {
                 if ui.checkbox(&mut ingress, "Ingress").on_hover_text("Traefik on localhost:80 and :443. Costs extra memory. Disable the cluster to change it").changed() {
                     st.ingress = Some(ingress);

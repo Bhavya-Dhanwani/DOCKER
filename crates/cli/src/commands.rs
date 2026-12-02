@@ -255,8 +255,46 @@ pub fn exec(q: &str, cmd: &[String], tty: bool) -> Result<i32, Box<dyn Error>> {
     Ok(platform::exec(&e, cmd, tty)?)
 }
 
+fn host_platform() -> String {
+    format!("linux/{}", match std::env::consts::ARCH { "aarch64" => "arm64", "x86_64" => "amd64", other => other })
+}
+
+/// `docker build` / `docker buildx build`, for one platform or several (`--platform a,b`, which needs `--push`).
+/// Each platform is built on its own (programs of another CPU run under emulation, switched on here); the images are
+/// stored as `name:tag--arch` and, with `--push`, published as one `name:tag` that every CPU pulls its own image from.
 pub fn build(args: &docker_core::cli::BuildArgs) -> Res {
-    let meta = platform::build(args, &mut |line| {
+    let platforms: Vec<String> = args.platform.iter().flat_map(|p| p.split(',')).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+    if platforms.len() > 1 && !args.push {
+        return Err("building for several platforms needs --push: the images are published as one tag (a local store keeps one image per name)".into());
+    }
+    if platforms.len() <= 1 && !args.push {
+        return build_one(args, platforms.first().cloned());
+    }
+    let host = host_platform();
+    let list = if platforms.is_empty() { vec![host.clone()] } else { platforms };
+    let tag = Reference::parse(&args.tag)?;
+    let mut parts = vec![];
+    for p in &list {
+        let arch = p.rsplit('/').next().unwrap_or("").to_string();
+        if *p != host && !p.starts_with("linux/") {
+            return Err(format!("cannot build for {p}: only linux platforms").into());
+        }
+        if *p != host {
+            crate::emulation::enable_for(&arch)?;
+        }
+        println!("--- building for {p}");
+        build_one(args, Some(p.clone()))?;
+        parts.push((if *p == host { tag.clone() } else { tag.with_arch(&arch) }, arch));
+    }
+    println!("--- pushing {}", tag.display());
+    let digest = docker_image::push_platforms(&store(), &parts, &tag, &mut |l| println!("{l}"))?;
+    println!("{}: digest: {digest}", tag.display());
+    Ok(())
+}
+
+fn build_one(args: &docker_core::cli::BuildArgs, platform_name: Option<String>) -> Res {
+    let one = docker_core::cli::BuildArgs { platform: platform_name, ..args.clone() };
+    let meta = platform::build(&one, &mut |line| {
         if !args.quiet {
             println!("{line}");
         }

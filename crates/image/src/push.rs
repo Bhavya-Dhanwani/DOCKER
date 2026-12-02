@@ -16,11 +16,17 @@ use std::{
 };
 
 const OCI_MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
+const OCI_INDEX: &str = "application/vnd.oci.image.index.v1+json";
 const OCI_CONFIG: &str = "application/vnd.oci.image.config.v1+json";
 const OCI_LAYER: &str = "application/vnd.oci.image.layer.v1.tar+gzip";
 
 /// The image config JSON (the same shape `pull` reads back).
 pub fn config_json(meta: &ImageMeta, diff_ids: &[String]) -> Value {
+    config_json_arch(meta, diff_ids, host_arch())
+}
+
+/// `config_json` for an image built for `arch` (`amd64`, `arm64`).
+pub fn config_json_arch(meta: &ImageMeta, diff_ids: &[String], arch: &str) -> Value {
     let mut c = Map::new();
     for (key, list) in [("Entrypoint", &meta.entrypoint), ("Cmd", &meta.cmd), ("Env", &meta.env)] {
         if !list.is_empty() {
@@ -62,7 +68,7 @@ pub fn config_json(meta: &ImageMeta, diff_ids: &[String]) -> Value {
         );
     }
     json!({
-        "architecture": host_arch(),
+        "architecture": arch,
         "os": "linux",
         "config": c,
         "rootfs": { "type": "layers", "diff_ids": diff_ids },
@@ -89,7 +95,7 @@ pub fn push(store: &Store, r: &Reference, say: &mut dyn FnMut(String)) -> Result
     let creds = auth::load(store.root(), &r.registry);
     let client = Client::connect_mounting(r, &store.tmp_dir(), creds.as_ref(), true, &repos)?;
     let work = store.new_staging_dir("push")?;
-    let result = push_layers(store, &client, r, &meta, &mounts, &work, say);
+    let result = push_layers(store, &client, r, &meta, &mounts, &work, (host_arch(), false), say).map(|(d, _)| d);
     let _ = fs::remove_dir_all(&work);
     if let Ok(d) = &result {
         crate::info::set_digest(store, r, d);
@@ -143,7 +149,10 @@ fn upload_one(client: &Client, j: &Job, say: &dyn Fn(String)) -> Result<()> {
     Ok(())
 }
 
-fn push_layers(store: &Store, client: &Client, r: &Reference, meta: &ImageMeta, mounts: &[(String, Vec<String>)], work: &Path, say: &mut dyn FnMut(String)) -> Result<String> {
+/// Push the layers and the manifest of `meta`: under the tag of `r`, or (`by_digest`, for an entry of an index) under
+/// its own digest. `(arch, by_digest)` is the image's CPU and which of the two it is. Returns (digest, manifest size).
+#[allow(clippy::too_many_arguments)]
+fn push_layers(store: &Store, client: &Client, r: &Reference, meta: &ImageMeta, mounts: &[(String, Vec<String>)], work: &Path, (arch, by_digest): (&str, bool), say: &mut dyn FnMut(String)) -> Result<(String, usize)> {
     let (mut layers, mut diff_ids) = (vec![], vec![]);
     let (jobs_tx, jobs_rx) = mpsc::sync_channel::<Job>(1); // bounded: at most a few packed layers sit on disk
     let jobs_rx = Mutex::new(jobs_rx);
@@ -205,7 +214,7 @@ fn push_layers(store: &Store, client: &Client, r: &Reference, meta: &ImageMeta, 
     }
 
     let blob = work.join("blob");
-    let config = serde_json::to_vec(&config_json(meta, &diff_ids))?;
+    let config = serde_json::to_vec(&config_json_arch(meta, &diff_ids, arch))?;
     let config_digest = format!("sha256:{}", hex(&config));
     fs::write(&blob, &config)?;
     if !client.blob_exists(&config_digest)? {
@@ -213,9 +222,51 @@ fn push_layers(store: &Store, client: &Client, r: &Reference, meta: &ImageMeta, 
     }
     let manifest = serde_json::to_vec(&manifest_json((&config_digest, config.len() as u64), &layers))?;
     fs::write(&blob, &manifest)?;
-    let digest = client.put_manifest(&r.tag, &blob, OCI_MANIFEST)?;
-    say(format!("{}: digest: {digest} size: {}", r.tag, manifest.len()));
-    Ok(digest)
+    let own = format!("sha256:{}", hex(&manifest));
+    let digest = client.put_manifest(if by_digest { &own } else { &r.tag }, &blob, OCI_MANIFEST)?;
+    say(format!("{}: digest: {digest} size: {}", if by_digest { arch } else { &r.tag }, manifest.len()));
+    Ok((digest, manifest.len()))
+}
+
+/// Push images built for several CPUs as one tag: each of `parts` is (where it is stored, its CPU). One part
+/// is pushed as an ordinary image; several are published under `dst` as an image index (what `docker pull`
+/// on each machine picks its own CPU's image from).
+pub fn push_platforms(store: &Store, parts: &[(Reference, String)], dst: &Reference, say: &mut dyn FnMut(String)) -> Result<String> {
+    if dst.is_digest() {
+        return Err(err("cannot push a digest reference; push a tag"));
+    }
+    let metas: Vec<ImageMeta> = parts.iter().map(|(src, _)| store.get(src)?.ok_or_else(|| err(format!("no such image: {}", src.display())))).collect::<Result<_>>()?;
+    let first = metas.first().ok_or_else(|| err("nothing to push"))?;
+    let repos: Vec<String> = mount_sources(store, dst, first).iter().map(|(repo, _)| repo.clone()).collect();
+    let creds = auth::load(store.root(), &dst.registry);
+    let client = Client::connect_mounting(dst, &store.tmp_dir(), creds.as_ref(), true, &repos)?;
+    let work = store.new_staging_dir("push")?;
+    let result = (|| -> Result<String> {
+        let mut entries = vec![];
+        for (meta, (_, arch)) in metas.iter().zip(parts) {
+            let mounts = mount_sources(store, dst, meta);
+            let (digest, size) = push_layers(store, &client, dst, meta, &mounts, &work, (arch, parts.len() > 1), say)?;
+            entries.push((digest, size, arch));
+        }
+        if let [(digest, ..)] = entries.as_slice() {
+            return Ok(digest.clone());
+        }
+        let index = json!({
+            "schemaVersion": 2,
+            "mediaType": OCI_INDEX,
+            "manifests": entries.iter().map(|(d, s, arch)| json!({
+                "mediaType": OCI_MANIFEST, "digest": d, "size": s, "platform": { "architecture": arch, "os": "linux" },
+            })).collect::<Vec<_>>(),
+        });
+        let body = serde_json::to_vec(&index)?;
+        let blob = work.join("index");
+        fs::write(&blob, &body)?;
+        let digest = client.put_manifest(&dst.tag, &blob, OCI_INDEX)?;
+        say(format!("{}: digest: {digest} size: {} ({} platforms)", dst.tag, body.len(), entries.len()));
+        Ok(digest)
+    })();
+    let _ = fs::remove_dir_all(&work);
+    result
 }
 
 fn hex(bytes: &[u8]) -> String {

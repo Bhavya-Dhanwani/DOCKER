@@ -190,7 +190,20 @@ docker run --rm -p 3000:3000 myapp:1
 docker push myuser/myapp:1
 ```
 
-### 4. Compose
+### 4. Build for other CPUs and push
+
+A PC with an ARM64 or an Intel CPU can build images for both, as `docker buildx` does:
+
+```sh
+docker buildx build --platform linux/amd64,linux/arm64 --push -t myuser/myapp:1 .
+```
+
+- Each platform is built in turn (programs of the other CPU run under qemu, switched on by itself, about 15 MB once) and the images are published as **one tag**: every machine that pulls `myuser/myapp:1` gets the image for its own CPU. `docker login` first for a private registry
+- One foreign platform: `docker build --platform linux/amd64 -t app:1 .` stores `app:1--amd64` and keeps your own `app:1`; add `--push` to publish it as `app:1`
+- Cross-compiling Dockerfiles work: `FROM --platform=$BUILDPLATFORM golang AS build` runs natively, `TARGETARCH` and `TARGETPLATFORM` are the target's
+- Several platforms need `--push` (a local store keeps one image per name). Linux platforms only. Tested building `amd64` on an ARM64 PC; `arm64` on an Intel PC compiles but has not been run
+
+### 5. Compose
 
 ```sh
 docker compose up -d            # start everything in docker-compose.yml
@@ -201,11 +214,11 @@ docker compose down             # add -v to also remove volumes
 
 Database data in named volumes survives `down` and `up`.
 
-### 5. Desktop app
+### 6. Desktop app
 
 Run `docker-gui`. It shows containers with live RAM, disk and CPU bars, images, volumes, networks and a Live tab with every container side by side. You can pull, run, build, start, stop and read logs with clicks. Dark and light themes.
 
-### 6. Kubernetes
+### 7. Kubernetes
 
 A real cluster ([k3s](https://k3s.io), a certified Kubernetes), each node one container of this engine. Switch it on in the app's Kubernetes tab, or:
 
@@ -221,16 +234,19 @@ docker kubernetes disable                 # stop it, keep its data (`reset` dele
 - **Services on localhost:** a `LoadBalancer` service answers on `127.0.0.1:<its port>` and a `NodePort` on `127.0.0.1:<node port>` within a few seconds (TCP and UDP; a port something else already uses is skipped). On Windows, WSL passes only TCP from the VM to Windows: UDP services answer inside the VM, on Linux and, through Lima, on macOS
 - **Your images:** when a pod waits for an image only the engine has, it is copied into the cluster, and copied again after a rebuild (restart the pods to use it). Do not use `imagePullPolicy: Always`, the default for `:latest`. `docker kubernetes load <image>` does the copy by hand
 - **Networking:** nodes share their own engine network and find each other by name; pods talk across nodes through flannel, with cluster DNS; persistent volumes use k3s's local-path storage
-- **Add-ons, off by default:** `--ingress` (Traefik on `127.0.0.1:80` and `:443`) and `--metrics` (`kubectl top`); `--no-ingress`, `--no-metrics` turn them off. To change them, `disable` first
+- **Autoscaling and `kubectl top`:** metrics-server is on by default (`--no-metrics` turns it off), so a HorizontalPodAutoscaler works
+- **Ingress, off by default:** `--ingress` runs Traefik on `127.0.0.1:80` and `:443`. It also serves Ingress objects written for ingress-nginx (`ingressClassName: nginx` and `nginx.ingress.kubernetes.io/...` annotations): regex `rewrite-target` and host and path rules work; some annotations behave a little differently, as Traefik is not nginx. To change add-ons, `disable` first
+- **Storage classes:** `gp2`, `gp3`, `standard` and `hostpath` exist next to k3s's `local-path`, all backed by local disk, so manifests written for AWS or Docker Desktop find their class
+- **Cloud load balancers:** a `LoadBalancer` service works; cloud annotations (AWS and others) are ignored, as on Docker Desktop, and `EXTERNAL-IP` shows the node's address while the service answers on `127.0.0.1`
 - **Version:** `--version v1.36.6` picks another Kubernetes release (default v1.37.2). Version and add-ons are remembered until `reset`; going back to an older release on existing data is not supported
-- **Light:** measured idle on Windows ARM64: about 0.5-0.65 GB for the first node and about 250 MB for each worker (1.7 GB for five nodes). A new single-node cluster took 157 MB of disk, each worker about 110 MB. With both add-ons one node used about 1.2 GB of RAM and 1.7 GB of disk
+- **Light:** measured idle on Windows ARM64 (without ingress): about 0.5-0.65 GB for the first node and about 250 MB for each worker (1.7 GB for five nodes). A new single-node cluster took 157 MB of disk, each worker about 110 MB. With both add-ons one node used about 1.2 GB of RAM and 1.7 GB of disk
 - **After a restart of the PC or the VM:** the next `docker` command (or opening the app) starts the VM, and any container with a restart policy comes back, the cluster included. A container without one stays stopped. On a Linux machine the first `docker` command after a boot does the same
 - The installers add `kubectl` (`skubectl` with the `sdocker` choice). It runs the official kubectl: one already on your PATH, otherwise a copy downloaded once from dl.k8s.io (about 55 MB, checksum checked). A kubectl that comes earlier on your PATH, such as Docker Desktop's, is used instead and works with this cluster too
 - Your kubeconfig (`~/.kube/config`, or `KUBECONFIG`) keeps its other clusters; a copy of the old file is saved as `config.sasta-backup`
 - Several nodes on one PC show how an app behaves across nodes; they do not protect against the PC failing
 - Needs the rootful engine. Tested on Windows (ARM64, WSL2), by running the commands inside that Linux, and through the app. Compiled, but not run, for Intel Linux, Intel Windows and macOS
 
-### 7. Other Docker tools
+### 8. Other Docker tools
 
 ```sh
 docker daemon --host unix:///tmp/docker.sock      # the Docker Engine API, for other tools

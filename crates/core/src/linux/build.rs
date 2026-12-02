@@ -158,7 +158,9 @@ fn as_container_root(f: impl FnOnce() -> Result<()>) -> Result<()> {
 
 type Stages = Vec<(Option<String>, State)>;
 
-fn from(store: &Store, image: &str, say: &mut dyn FnMut(String)) -> Result<State> {
+/// `platform` is the CPU the stage is for; `host` is this machine's. Another CPU's base image is pulled for it and
+/// recorded under its own key (`alpine:3--amd64`), so the image of this machine's CPU that has the name stays.
+fn from(store: &Store, image: &str, platform: &str, host: &str, say: &mut dyn FnMut(String)) -> Result<State> {
     if image == "scratch" {
         return Ok(State {
             layers: vec![],
@@ -179,11 +181,13 @@ fn from(store: &Store, image: &str, say: &mut dyn FnMut(String)) -> Result<State
         });
     }
     let r = Reference::parse(image).map_err(img)?;
-    let meta = match store.get(&r).map_err(img)? {
+    let foreign = platform != host;
+    let stored = if foreign { r.with_arch(platform.rsplit('/').next().unwrap_or(platform)) } else { r.clone() };
+    let meta = match store.get(&stored).map_err(img)? {
         Some(m) => m,
         None => {
-            say(format!(" ---> Pulling {}", r.display()));
-            docker_image::pull(store, &r, &mut |l| say(l)).map_err(img)?
+            say(format!(" ---> Pulling {}{}", r.display(), if foreign { format!(" for {platform}") } else { String::new() }));
+            docker_image::pull_into(store, &r, foreign.then_some(platform), &stored, &mut |l| say(l)).map_err(img)?
         }
     };
     if registry::rootless() {
@@ -608,14 +612,17 @@ fn apply_chown(spec: &str, targets: &[PathBuf], lowers: &[PathBuf]) -> Result<()
 // ---- the build loop
 
 /// `COPY --from=<stage name | stage index | image>`: the layers to read and an id for the cache key.
-fn copy_source(store: &Store, stages: &Stages, from_ref: &str, say: &mut dyn FnMut(String)) -> Result<(Vec<PathBuf>, String)> {
+fn copy_source(store: &Store, stages: &Stages, platforms: (&str, &str), from_ref: &str, say: &mut dyn FnMut(String)) -> Result<(Vec<PathBuf>, String)> {
     let found = stages
         .iter()
         .find(|(a, _)| a.as_deref() == Some(from_ref))
         .or_else(|| from_ref.parse::<usize>().ok().and_then(|i| stages.get(i)));
     let st = match found {
         Some((_, s)) => s.clone(),
-        None => from(store, from_ref, say)?, // an image reference
+        None => {
+            // an image reference: for the CPU the build is for
+            from(store, from_ref, platforms.0, platforms.1, say)?
+        }
     };
     Ok((st.layer_paths(store)?, st.chain))
 }
@@ -749,7 +756,9 @@ fn copy_step(store: &Store, ctx: &Path, ig: &Ignore, a: &BuildArgs, stages: &Sta
                 hash_sources(ctx, ig, &srcs, Some(&extra))?,
             ),
             Some(f) => {
-                let (layers, id) = copy_source(store, stages, f, say)?;
+                let host = host_platform();
+                let target = a.platform.clone().unwrap_or_else(|| host.clone());
+                let (layers, id) = copy_source(store, stages, (&target, &host), f, say)?;
                 // wildcards (`COPY --from=build /app/dist/* ./`) expand against the stage's merged files
                 let m = Merged { layers: &layers };
                 srcs = srcs
@@ -924,16 +933,21 @@ pub fn build(a: &BuildArgs, say: &mut dyn FnMut(String)) -> Result<ImageMeta> {
     let df_ignore = PathBuf::from(format!("{}.dockerignore", df.display()));
     let ignore = fs::read_to_string(&df_ignore).or_else(|_| fs::read_to_string(ctx.join(".dockerignore"))).map(|t| Ignore::parse(&t)).unwrap_or_default();
     let host = host_platform();
-    if let Some(p) = &a.platform
-        && p != &host
-    {
-        return Err(Error::Usage(format!("cannot build for platform {p}: only the host platform ({host}) is supported")));
+    // the CPU the image is for: this machine's unless asked otherwise (running another CPU's programs needs the
+    // emulation `docker buildx` switches on beforehand)
+    let target = a.platform.clone().unwrap_or_else(|| host.clone());
+    if target.contains(',') {
+        return Err(Error::Usage("one platform at a time here: `docker buildx build --platform a,b --push` builds each in turn".into()));
     }
+    let target_arch = target.rsplit('/').next().unwrap_or("").to_string();
+    // another CPU's image is stored as `name:tag--arch`; `docker buildx --push` publishes it under the real tag
+    let tag = if target == host { tag } else { tag.with_arch(&target_arch) };
 
     let total = steps.len();
     // ARGs declared before the first FROM, plus the platform ones BuildKit predefines
     let (os, arch) = host.split_once('/').unwrap_or(("linux", "arm64"));
-    let mut globals: HashMap<String, String> = [("BUILDPLATFORM", host.as_str()), ("TARGETPLATFORM", host.as_str()), ("BUILDOS", os), ("TARGETOS", os), ("BUILDARCH", arch), ("TARGETARCH", arch)]
+    let (tos, tarch) = target.split_once('/').unwrap_or(("linux", "arm64"));
+    let mut globals: HashMap<String, String> = [("BUILDPLATFORM", host.as_str()), ("TARGETPLATFORM", target.as_str()), ("BUILDOS", os), ("TARGETOS", tos), ("BUILDARCH", arch), ("TARGETARCH", tarch)]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
@@ -959,12 +973,11 @@ pub fn build(a: &BuildArgs, say: &mut dyn FnMut(String)) -> Result<ImageMeta> {
                 }
                 alias = next_alias.clone();
                 let image = dockerfile::subst(image, &globals);
-                if let Some(p) = platform.as_ref().map(|p| dockerfile::subst(p, &globals)).filter(|p| *p != host) {
-                    say(format!(" ---> (FROM --platform={p}: only {host} is built, using the local image)"));
-                }
+                // `FROM --platform=$BUILDPLATFORM` (a stage that runs here while the image is for another CPU) or the target's
+                let stage_platform = platform.as_ref().map_or_else(|| target.clone(), |p| dockerfile::subst(p, &globals));
                 state = Some(match stages.iter().rev().find(|(al, _)| al.as_deref() == Some(image.as_str())) {
                     Some((_, prev)) => State { args: BTreeMap::new(), ..prev.clone() }, // FROM <earlier stage>
-                    None => from(&store, &image, say)?,
+                    None => from(&store, &image, &stage_platform, &host, say)?,
                 });
                 let st = state.as_mut().expect("just set");
                 run_triggers(&store, &ctx, &ignore, a, &globals, &stages, st, say)?;

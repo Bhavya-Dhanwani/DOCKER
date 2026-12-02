@@ -22,10 +22,10 @@ pub use archive::{load, save};
 pub use auth::{base64_decode, login, logout};
 pub use ignore::{expand_glob, expand_with, Ignore};
 pub use info::{history, inspect, manifest_inspect, HistoryRow};
-pub use pull::{pull, pull_for};
+pub use pull::{pull, pull_for, pull_into};
 pub use search::{search, Hit};
 #[cfg(target_os = "linux")]
 pub use layer::unpack_rootless;
-pub use push::push;
+pub use push::{push, push_platforms};
 pub use reference::{normalize_registry, Reference};
 pub use store::{dir_size, Health, ImageMeta, LayerRef, Store};

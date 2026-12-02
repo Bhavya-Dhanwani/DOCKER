@@ -42,26 +42,36 @@ const BOOT: &str = "mkdir -p /sys/fs/cgroup/init; \
 for p in $(cat /sys/fs/cgroup/cgroup.procs); do echo $p > /sys/fs/cgroup/init/cgroup.procs 2>/dev/null; done; \
 for c in $(cat /sys/fs/cgroup/cgroup.controllers); do echo +$c > /sys/fs/cgroup/cgroup.subtree_control; done; \
 mount --make-rshared /; ";
+/// (A LoadBalancer's EXTERNAL-IP shows the node addresses, not `localhost`: k3s refuses a loopback external address.
+/// The service answers on 127.0.0.1 all the same, through the forwarder.)
 const SERVER: &str = "exec /bin/k3s server --tls-san=127.0.0.1";
+/// Storage classes that cloud manifests ask for by name, all served by k3s's local-path provisioner.
+const STORAGE_CLASSES: &str = "M=/var/lib/rancher/k3s/server/manifests; mkdir -p $M; \
+for c in gp2 gp3 standard hostpath; do printf -- '---\\napiVersion: storage.k8s.io/v1\\nkind: StorageClass\\nmetadata:\\n  name: %s\\nprovisioner: rancher.io/local-path\\nvolumeBindingMode: WaitForFirstConsumer\\nreclaimPolicy: Delete\\n' $c; done > $M/sasta-storage.yaml; ";
+/// With ingress on: Traefik also serves Ingress objects written for ingress-nginx (its annotations, class `nginx`).
+const NGINX_COMPAT: &str = "printf 'apiVersion: helm.cattle.io/v1\\nkind: HelmChartConfig\\nmetadata:\\n  name: traefik\\n  namespace: kube-system\\nspec:\\n  valuesContent: |-\\n    providers:\\n      kubernetesIngressNGINX:\\n        enabled: true\\n' > $M/sasta-traefik.yaml; \
+printf 'apiVersion: networking.k8s.io/v1\\nkind: IngressClass\\nmetadata:\\n  name: nginx\\nspec:\\n  controller: k8s.io/ingress-nginx\\n' > $M/sasta-nginx-class.yaml; ";
+const NO_NGINX_COMPAT: &str = "rm -f $M/sasta-traefik.yaml $M/sasta-nginx-class.yaml; ";
 /// Marker volumes: what `enable` was asked for, so that `disable` + `enable` brings the same cluster back
 /// (`reset` removes them with the data).
 const INGRESS: &str = "sasta-k8s-opt-ingress";
-const METRICS: &str = "sasta-k8s-opt-metrics";
+/// metrics-server is on unless this exists (HPA and `kubectl top` need it, and it is small).
+const NO_METRICS: &str = "sasta-k8s-opt-no-metrics";
 const VERSION: &str = "sasta-k8s-opt-version-";
 /// The cluster had ingress at some point: the Helm controller stays, because only it can uninstall Traefik.
 const HELM: &str = "sasta-k8s-opt-helm";
 
-/// Optional parts, off unless asked for: they cost memory and disk.
+/// Optional parts. Ingress is off unless asked for (Traefik and the Helm controller cost about 1 GB of RAM and disk).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Addons {
     /// Traefik on 127.0.0.1:80 and :443 (needs the Helm controller, which installs it).
     ingress: bool,
-    /// metrics-server: `kubectl top`.
+    /// metrics-server: `kubectl top` and autoscaling. On unless turned off.
     metrics: bool,
 }
 
 fn server_command(a: Addons, had_ingress: bool) -> String {
-    let mut c = SERVER.to_string();
+    let mut c = format!("{STORAGE_CLASSES}{}{SERVER}", if a.ingress { NGINX_COMPAT } else { NO_NGINX_COMPAT });
     if !a.ingress {
         c.push_str(" --disable=traefik");
         if !had_ingress {
@@ -75,7 +85,7 @@ fn server_command(a: Addons, had_ingress: bool) -> String {
 }
 
 fn remembered_addons(volumes: &[String]) -> Addons {
-    Addons { ingress: volumes.iter().any(|v| v == INGRESS), metrics: volumes.iter().any(|v| v == METRICS) }
+    Addons { ingress: volumes.iter().any(|v| v == INGRESS), metrics: !volumes.iter().any(|v| v == NO_METRICS) }
 }
 
 fn remembered_image(volumes: &[String]) -> Option<String> {
@@ -88,7 +98,8 @@ const LEAN: &str = "GOGC=50";
 const USAGE: &str = "\
 usage:
   docker kubernetes enable [--nodes 1-10] [--version v1.36.6] [-p [ip:]host:port]... [--api-port 6443]
-                           [--image rancher/k3s:<tag>] [--[no-]ingress] [--[no-]metrics]
+                           [--image rancher/k3s:<tag>] [--ingress|--no-ingress] [--metrics|--no-metrics]
+                           (metrics-server is on by default; ingress is off)
                            (--nodes also adds or removes nodes of a running cluster)
   docker kubernetes status
   docker kubernetes load <image>...     make a local image (docker build / pull) usable in pods, on every node
@@ -373,7 +384,7 @@ fn enable(args: &[String]) -> Res<i32> {
 
 fn remember(had: &[String], addons: Addons, image: &str) -> Res {
     let version = image.strip_prefix("rancher/k3s:").map(|tag| format!("{VERSION}{tag}"));
-    for (name, wanted) in [(INGRESS, addons.ingress), (METRICS, addons.metrics)] {
+    for (name, wanted) in [(INGRESS, addons.ingress), (NO_METRICS, !addons.metrics)] {
         match (wanted, had.iter().any(|v| v == name)) {
             (true, false) => drop(output(&["volume", "create", name])?),
             (false, true) => drop(output(&["volume", "rm", name])?),
@@ -809,8 +820,11 @@ current-context: default
         assert!(off.contains("--disable=traefik") && off.contains("--disable-helm-controller") && off.contains("--disable=metrics-server"));
         let on = server_command(Addons { ingress: true, metrics: true }, false);
         assert!(!on.contains("--disable"), "{on}");
+        assert!(on.contains("gp3") && on.contains("kubernetesIngressNGINX") && !off.contains("kubernetesIngressNGINX"));
         let v = args(&[INGRESS, "sasta-k8s-opt-version-v1.36.6-k3s1", "sasta-k8s-node"]);
-        assert_eq!(remembered_addons(&v), Addons { ingress: true, metrics: false });
+        assert_eq!(remembered_addons(&v), Addons { ingress: true, metrics: true });
+        assert!(!remembered_addons(&args(&[NO_METRICS])).metrics);
+        assert!(!Addons::default().metrics); // the type's default is "nothing extra"; `enable` decides from the volumes
         assert_eq!(remembered_image(&v).as_deref(), Some("rancher/k3s:v1.36.6-k3s1"));
         let o = options(&args(&["--ingress", "--no-metrics"])).unwrap();
         assert_eq!((o.ingress, o.metrics), (Some(true), Some(false)));

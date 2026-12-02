@@ -1,10 +1,12 @@
 //! Services on localhost, as in Docker Desktop: a `LoadBalancer` or `NodePort` service answers on 127.0.0.1 without
 //! publishing anything by hand. A small background process beside the engine (Linux) asks the API server for the
-//! services every few seconds and forwards their TCP ports to the cluster's first node.
+//! services every few seconds and forwards their TCP ports to the cluster's first node. It also copies images the
+//! engine has into the cluster when a pod waits for one, or when one given to `load` was rebuilt.
 use docker_core::registry;
+use docker_image::{Reference, Store};
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     error::Error,
     fs, io,
     net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
@@ -15,7 +17,7 @@ use std::{
         atomic::{AtomicBool, AtomicU16, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 type Res<T = ()> = Result<T, Box<dyn Error>>;
@@ -26,21 +28,32 @@ fn dir() -> PathBuf {
     registry::data_dir().join("kubernetes")
 }
 
-/// Is the forwarder process already there?
-fn running() -> bool {
-    let pid = fs::read_to_string(dir().join("proxy.pid")).unwrap_or_default();
-    fs::read(format!("/proc/{}/cmdline", pid.trim())).is_ok_and(|c| String::from_utf8_lossy(&c).contains("__proxy-run"))
+/// The forwarder process, if one is there.
+#[cfg(unix)]
+fn running() -> Option<i32> {
+    let pid: i32 = fs::read_to_string(dir().join("proxy.pid")).ok()?.trim().parse().ok()?;
+    let ours = fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|c| String::from_utf8_lossy(&c).contains("__proxy-run"));
+    ours.then_some(pid)
 }
 
-/// Start the forwarder in the background (a no-op if it runs already).
+/// Start the forwarder in the background. An earlier one is replaced: it may belong to a cluster that is gone, or
+/// to a program that has since been updated (which it then can no longer run).
 pub fn start() -> Res {
-    if running() {
-        return Ok(());
+    #[cfg(unix)]
+    if let Some(old) = running() {
+        // SAFETY: just a signal to a process we started
+        unsafe { libc::kill(old, libc::SIGTERM) };
+        for _ in 0..50 {
+            if running().is_none() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
     }
     fs::create_dir_all(dir())?;
     let log = fs::File::create(dir().join("proxy.log"))?;
     let mut c = Command::new(std::env::current_exe()?);
-    c.args(["kubernetes", "__proxy-run"]).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
+    c.args(["kubernetes", "__proxy-run"]).current_dir(dir()).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
     #[cfg(unix)]
     unsafe {
         use std::os::unix::process::CommandExt;
@@ -107,7 +120,8 @@ fn write_private(path: &Path, bytes: &[u8]) -> Res {
     Ok(())
 }
 
-fn services(ip: &str, certs: &[PathBuf; 3]) -> Option<Value> {
+/// One GET from the API server.
+fn api(ip: &str, certs: &[PathBuf; 3], path: &str) -> Option<Value> {
     let out = Command::new("curl")
         .args(["-sSf", "--max-time", "10", "--cacert"])
         .arg(&certs[0])
@@ -115,11 +129,67 @@ fn services(ip: &str, certs: &[PathBuf; 3]) -> Option<Value> {
         .arg(&certs[1])
         .arg("--key")
         .arg(&certs[2])
-        .arg(format!("https://{ip}:6443/api/v1/services"))
+        .arg(format!("https://{ip}:6443/api/v1/{path}"))
         .stderr(Stdio::null())
         .output()
         .ok()?;
     out.status.success().then(|| serde_json::from_slice(&out.stdout).ok()).flatten()
+}
+
+/// Images pods are stuck on because they cannot get them.
+fn stuck_images(pods: &Value) -> Vec<String> {
+    let mut out: Vec<String> = pods["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|p| ["containerStatuses", "initContainerStatuses"].iter().flat_map(move |k| p["status"][k].as_array().into_iter().flatten()))
+        .filter(|c| matches!(c["state"]["waiting"]["reason"].as_str(), Some("ErrImagePull" | "ImagePullBackOff" | "ErrImageNeverPull")))
+        .filter_map(|c| c["image"].as_str().map(String::from))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+#[derive(Default)]
+struct Images {
+    /// when an image was last copied for a waiting pod (the pod takes a while to notice)
+    tried: HashMap<String, Instant>,
+    /// what each loaded image looked like, to see a rebuild
+    seen: HashMap<String, String>,
+}
+
+impl Images {
+    fn sync(&mut self, node_name: &str, ip: &str, certs: &[PathBuf; 3]) {
+        let store = Store::open(registry::data_dir().join("store"));
+        let look = |name: &str| Reference::parse(name).ok().and_then(|r| store.get(&r).ok().flatten()).and_then(|m| serde_json::to_string(&m).ok());
+        let mut copy = vec![];
+        if let Some(pods) = api(ip, certs, "pods?fieldSelector=status.phase%3DPending") {
+            for image in stuck_images(&pods) {
+                // the engine names Docker Hub images without the "docker.io/library/" the cluster adds
+                let name = image.trim_start_matches("docker.io/library/").trim_start_matches("docker.io/").to_string();
+                if look(&name).is_some() && self.tried.get(&name).is_none_or(|t| t.elapsed() > Duration::from_secs(120)) {
+                    self.tried.insert(name.clone(), Instant::now());
+                    copy.push(name);
+                }
+            }
+        }
+        if let Some(node) = api(ip, certs, &format!("nodes/{node_name}")) {
+            for name in node["metadata"]["annotations"]["sasta.docker/loaded"].as_str().unwrap_or("").split_whitespace() {
+                let Some(now) = look(name) else { continue };
+                if self.seen.insert(name.to_string(), now.clone()).is_some_and(|old| old != now) && !copy.iter().any(|c| c == name) {
+                    copy.push(name.to_string());
+                }
+            }
+        }
+        for name in copy {
+            println!("copying {name} into the cluster");
+            let done = std::env::current_exe().and_then(|exe| Command::new(exe).args(["kubernetes", "load", &name]).stdin(Stdio::null()).status());
+            if !done.is_ok_and(|s| s.success()) {
+                println!("could not copy {name}");
+            }
+        }
+    }
 }
 
 struct Forward {
@@ -132,6 +202,7 @@ struct Forward {
 impl Forward {
     fn open(port: u16, node: u16, ip: Arc<std::sync::Mutex<IpAddr>>) -> io::Result<Forward> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+        let port = listener.local_addr()?.port(); // the same unless any free port (0) was asked for
         let (node, stop) = (Arc::new(AtomicU16::new(node)), Arc::new(AtomicBool::new(false)));
         let (n, s) = (node.clone(), stop.clone());
         let thread = thread::spawn(move || {
@@ -177,6 +248,7 @@ pub fn serve(node_name: &str, kubeconfig: impl Fn() -> Res<String>) -> Res {
     let mut open: Vec<Forward> = vec![];
     let mut busy: HashSet<u16> = HashSet::new(); // ports somebody else holds: say so once
     let mut certs = None;
+    let mut images = Images::default();
     let mut missing = 0;
     while missing < 3 {
         let node = registry::find(node_name).ok().filter(|e| e.running());
@@ -192,7 +264,7 @@ pub fn serve(node_name: &str, kubeconfig: impl Fn() -> Res<String>) -> Res {
         if certs.is_none() {
             certs = kubeconfig().and_then(|c| certificates(&c)).ok();
         }
-        match certs.as_ref().map(|c| services(&address, c)) {
+        match certs.as_ref().map(|c| api(&address, c, "services")) {
             Some(Some(list)) => {
                 let want = wanted(&list);
                 let mut keep = vec![];
@@ -225,6 +297,9 @@ pub fn serve(node_name: &str, kubeconfig: impl Fn() -> Res<String>) -> Res {
             Some(None) => certs = None, // the API server is restarting, or the cluster was recreated
             None => {}
         }
+        if let Some(c) = &certs {
+            images.sync(node_name, &address, c);
+        }
         thread::sleep(EVERY);
     }
     for f in open {
@@ -248,18 +323,36 @@ mod tests {
     }
 
     #[test]
+    fn only_pods_waiting_for_an_image_ask_for_it() {
+        let wait = |reason: &str, image: &str| serde_json::json!({ "image": image, "state": { "waiting": { "reason": reason } } });
+        let v = serde_json::json!({ "items": [
+            { "status": { "containerStatuses": [wait("ImagePullBackOff", "docker.io/library/a:1"), wait("ContainerCreating", "b:1")] } },
+            { "status": { "initContainerStatuses": [wait("ErrImageNeverPull", "c:1")] } },
+            { "status": { "containerStatuses": [wait("ErrImagePull", "docker.io/library/a:1")] } },
+        ]});
+        assert_eq!(stuck_images(&v), ["c:1", "docker.io/library/a:1"].map(String::from).into_iter().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>());
+    }
+
+    // The forwarder only runs beside the Linux engine. On Windows this loopback test lost the peer's end-of-stream
+    // about once in forty runs of the whole suite (cause unknown), so it runs where the code does.
+    #[cfg(target_os = "linux")]
+    #[test]
     fn a_closed_forward_frees_its_port() {
         let echo = TcpListener::bind("127.0.0.1:0").unwrap();
         let node = echo.local_addr().unwrap().port();
         thread::spawn(move || {
+            // one thread each: a stray connection to this port (other tests use loopback too) must not block ours
             for mut c in echo.incoming().flatten() {
-                let mut r = c.try_clone().unwrap();
-                let _ = io::copy(&mut r, &mut c);
+                thread::spawn(move || {
+                    let mut r = c.try_clone().unwrap();
+                    let _ = io::copy(&mut r, &mut c);
+                });
             }
         });
-        let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let f = Forward::open(free, node, Arc::new(std::sync::Mutex::new(IpAddr::V4(Ipv4Addr::LOCALHOST)))).unwrap();
+        let f = Forward::open(0, node, Arc::new(std::sync::Mutex::new(IpAddr::V4(Ipv4Addr::LOCALHOST)))).unwrap();
+        let free = f.port;
         let mut c = TcpStream::connect(("127.0.0.1", free)).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         io::Write::write_all(&mut c, b"ping").unwrap();
         c.shutdown(Shutdown::Write).unwrap();
         let mut back = String::new();

@@ -121,6 +121,19 @@ impl Cgroup {
     }
 }
 
+/// Does any process of the container still exist? (A cgroup left over from a stopped VM is empty.)
+pub fn populated(id: &str) -> bool {
+    fs::read_to_string(dir(id).join("cgroup.events")).is_ok_and(|t| t.lines().any(|l| l == "populated 1"))
+}
+
+/// Remove what an interrupted run left behind, so the container can start again.
+pub fn clear(id: &str) {
+    let d = dir(id);
+    if d.exists() {
+        remove_tree(&d);
+    }
+}
+
 /// Remove a cgroup and the ones a privileged container made inside it (only directories can be removed).
 fn remove_tree(d: &std::path::Path) -> bool {
     for e in fs::read_dir(d).into_iter().flatten().flatten() {

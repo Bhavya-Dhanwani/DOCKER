@@ -175,6 +175,11 @@ pub fn teardown_if_idle() {
 pub fn attach(pid: u32, id: &str) -> Result<()> {
     let rt = Socket::open(NETLINK_ROUTE)?;
     let (host, peer) = (format!("rdv{}", &id[..8]), format!("rdp{}", &id[..8]));
+    // a restarted container: the kernel removes the previous run's pair only once its namespace is torn down, which can
+    // take a while (many interfaces inside, as in a Kubernetes node), so remove it ourselves
+    if let old @ 1.. = ifindex(&host) {
+        let _ = rt.request("delete the old veth", nl::del_link(old), None); // already gone is fine
+    }
     rt.request("create veth", nl::new_veth(&host, &peer), None)?;
     let (h, p, b) = (need_ifindex(&host)?, need_ifindex(&peer)?, need_ifindex(BRIDGE)?);
     rt.request("join bridge", nl::set_master(h, b), None)?;

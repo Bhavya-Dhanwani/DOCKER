@@ -45,6 +45,9 @@ Source: "{#Bin}\{#Engine}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Bin}\docker.exe"; DestDir: "{app}\cmd"; DestName: "{code:CmdName}.exe"; Flags: ignoreversion; Check: UseAlias
 Source: "{#Bin}\{#Engine}"; DestDir: "{app}\cmd"; Flags: ignoreversion; Check: UseAlias
 
+; `kubectl` (`skubectl` with sdocker): the same program under that name runs the official kubectl
+Source: "{#Bin}\docker.exe"; DestDir: "{code:CommandDir}"; DestName: "{code:KubectlName}.exe"; Flags: ignoreversion
+
 [Icons]
 Name: "{group}\Sasta Docker"; Filename: "{app}\docker-gui.exe"
 Name: "{autodesktop}\Sasta Docker"; Filename: "{app}\docker-gui.exe"; Tasks: desktopicon
@@ -81,6 +84,16 @@ end;
 function PathDir: string;
 begin
   if UseAlias then Result := ExpandConstant('{app}\cmd') else Result := ExpandConstant('{app}');
+end;
+
+function CommandDir(Param: string): string;
+begin
+  Result := PathDir;
+end;
+
+function KubectlName(Param: string): string;
+begin
+  if UseAlias then Result := 'skubectl' else Result := 'kubectl';
 end;
 
 // where the images and the Linux VM disk live (they grow to many GB): ask, with /DATADIR=... for silent installs

@@ -13,6 +13,10 @@ if [ "$1" = "--uninstall" ]; then
   if "$PREFIX/bin/docker" --version 2>/dev/null | grep -q "build sasta"; then
     rm -f "$PREFIX/bin/docker" "$PREFIX/bin/docker-gui"
   fi
+  # our kubectl is a link to our program; a real one is left alone
+  for f in "$PREFIX/bin/kubectl" "$PREFIX/bin/skubectl"; do
+    if [ -L "$f" ]; then case "$(readlink "$f")" in docker | */lib/sasta-docker/*) rm -f "$f" ;; esac; fi
+  done
   rm -f "$PREFIX/bin/docker-linux-"* "$PREFIX/share/applications/sasta-docker.desktop"
   find "$PREFIX/bin" -type l -lname "*/lib/sasta-docker/*" -delete 2>/dev/null || true
   rm -rf "$LIB"
@@ -42,10 +46,23 @@ if [ "$NAME" != docker ]; then
   ln -sf "$DEST/docker" "$PREFIX/bin/$NAME"
   ln -sf "$DEST/docker-gui" "$PREFIX/bin/$NAME-gui"
 fi
+# kubectl (skubectl next to sdocker): the same program under that name runs the official kubectl
+if [ "$NAME" = docker ]; then
+  KUBECTL=kubectl; TARGET=docker
+else
+  KUBECTL=skubectl; TARGET="$DEST/skubectl"
+  ln -sf docker "$DEST/skubectl"
+fi
+if [ -e "$PREFIX/bin/$KUBECTL" ] && [ ! -L "$PREFIX/bin/$KUBECTL" ]; then
+  echo "Keeping the $KUBECTL that is already in $PREFIX/bin"
+  KUBECTL=""
+else
+  ln -sf "$TARGET" "$PREFIX/bin/$KUBECTL"
+fi
 GUI="$PREFIX/bin/docker-gui"; [ "$NAME" = docker ] || GUI="$PREFIX/bin/$NAME-gui"
 if [ -d "$PREFIX/share" ] && [ -f "$HERE/sasta-docker.desktop" ]; then
   install -d "$PREFIX/share/applications"
   sed "s#^Exec=.*#Exec=$GUI#" "$HERE/sasta-docker.desktop" > "$PREFIX/share/applications/sasta-docker.desktop"
 fi
-echo "Installed:  $NAME  ${GUI##*/}"
+echo "Installed:  $NAME  ${GUI##*/}  $KUBECTL"
 echo "Try:  sudo $NAME run alpine echo hello      (the engine needs root; or use: $NAME --rootless ...)"

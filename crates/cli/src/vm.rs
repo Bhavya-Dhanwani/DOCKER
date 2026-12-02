@@ -85,6 +85,7 @@ fn ensure_up(d: &Driver) -> Res {
             #[cfg(windows)]
             std::os::windows::process::CommandExt::creation_flags(&mut keepalive, 0x0800_0000); // CREATE_NO_WINDOW
             spawn_detached(&mut keepalive).map_err(|e| format!("cannot start wsl.exe: {e}"))?;
+            resume(d);
             Ok(())
         }
         Driver::Lima { instance } => {
@@ -92,10 +93,20 @@ fn ensure_up(d: &Driver) -> Res {
             match String::from_utf8_lossy(&out.stdout).trim() {
                 "Running" => Ok(()),
                 "" => Err(format!("the Linux VM {instance:?} does not exist yet: run `docker vm init`").into()),
-                _ => run_ok(&["limactl", "start", instance]),
+                _ => {
+                    run_ok(&["limactl", "start", instance])?;
+                    resume(d);
+                    Ok(())
+                }
             }
         }
     }
+}
+
+/// The VM just started: bring back the containers that have a restart policy (an older engine in the VM
+/// does not know the command, hence nothing is reported).
+fn resume(d: &Driver) {
+    let _ = proc(&d.docker_argv(&["__resume".into()])).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
 /// Start a long-lived child without letting it hold on to our stdio.
@@ -407,7 +418,9 @@ fn init(d: &Driver, use_existing: bool, dry: bool) -> Res {
         }
     }
 
-    let install = format!("mkdir -p \"$(dirname {vm_bin})\" && cat > {vm_bin} && chmod 755 {vm_bin}");
+    // beside it, then renamed over it: a running container's supervisor is this program, and Linux refuses to
+    // overwrite a program that is running
+    let install = format!("mkdir -p \"$(dirname {vm_bin})\" && cat > {vm_bin}.new && chmod 755 {vm_bin}.new && mv -f {vm_bin}.new {vm_bin}");
     step(dry, "install the Linux docker engine in the VM", &d.shell_argv(&install), Some(&bin))?;
     if fresh {
         // Alpine's root filesystem has no curl; `docker pull` needs it inside the VM.

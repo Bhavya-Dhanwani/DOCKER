@@ -42,8 +42,45 @@ const BOOT: &str = "mkdir -p /sys/fs/cgroup/init; \
 for p in $(cat /sys/fs/cgroup/cgroup.procs); do echo $p > /sys/fs/cgroup/init/cgroup.procs 2>/dev/null; done; \
 for c in $(cat /sys/fs/cgroup/cgroup.controllers); do echo +$c > /sys/fs/cgroup/cgroup.subtree_control; done; \
 mount --make-rshared /; ";
-/// Ingress, metrics and the Helm controller (with the image it pulls) are left out: they cost memory and disk.
-const SERVER: &str = "exec /bin/k3s server --disable=traefik --disable=metrics-server --disable-helm-controller --tls-san=127.0.0.1";
+const SERVER: &str = "exec /bin/k3s server --tls-san=127.0.0.1";
+/// Marker volumes: what `enable` was asked for, so that `disable` + `enable` brings the same cluster back
+/// (`reset` removes them with the data).
+const INGRESS: &str = "sasta-k8s-opt-ingress";
+const METRICS: &str = "sasta-k8s-opt-metrics";
+const VERSION: &str = "sasta-k8s-opt-version-";
+/// The cluster had ingress at some point: the Helm controller stays, because only it can uninstall Traefik.
+const HELM: &str = "sasta-k8s-opt-helm";
+
+/// Optional parts, off unless asked for: they cost memory and disk.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Addons {
+    /// Traefik on 127.0.0.1:80 and :443 (needs the Helm controller, which installs it).
+    ingress: bool,
+    /// metrics-server: `kubectl top`.
+    metrics: bool,
+}
+
+fn server_command(a: Addons, had_ingress: bool) -> String {
+    let mut c = SERVER.to_string();
+    if !a.ingress {
+        c.push_str(" --disable=traefik");
+        if !had_ingress {
+            c.push_str(" --disable-helm-controller");
+        }
+    }
+    if !a.metrics {
+        c.push_str(" --disable=metrics-server");
+    }
+    c
+}
+
+fn remembered_addons(volumes: &[String]) -> Addons {
+    Addons { ingress: volumes.iter().any(|v| v == INGRESS), metrics: volumes.iter().any(|v| v == METRICS) }
+}
+
+fn remembered_image(volumes: &[String]) -> Option<String> {
+    volumes.iter().find_map(|v| v.strip_prefix(VERSION)).map(|tag| format!("rancher/k3s:{tag}"))
+}
 const AGENT: &str = "exec /bin/k3s agent";
 /// Make the Go programs (API server, kubelet, containerd) collect garbage sooner: less memory for a little more CPU.
 const LEAN: &str = "GOGC=50";
@@ -51,14 +88,16 @@ const LEAN: &str = "GOGC=50";
 const USAGE: &str = "\
 usage:
   docker kubernetes enable [--nodes 1-10] [--version v1.36.6] [-p [ip:]host:port]... [--api-port 6443]
-                           [--image rancher/k3s:<tag>]      (--nodes also adds or removes nodes of a running cluster)
+                           [--image rancher/k3s:<tag>] [--[no-]ingress] [--[no-]metrics]
+                           (--nodes also adds or removes nodes of a running cluster)
   docker kubernetes status
   docker kubernetes load <image>...     make a local image (docker build / pull) usable in pods, on every node
   docker kubernetes disable             stop the cluster (its data is kept)
   docker kubernetes reset               delete the cluster and all its data
   docker kubernetes kubeconfig          print the cluster's kubeconfig
   docker kubectl <args>...              the cluster's own kubectl
-LoadBalancer and NodePort services answer on 127.0.0.1.";
+LoadBalancer and NodePort services answer on 127.0.0.1. A pod asking for an image that only this engine
+has gets it copied in by itself.";
 
 pub fn run(args: &[String]) -> Res<i32> {
     if args[0] == "kubectl" {
@@ -177,10 +216,12 @@ struct Options {
     ports: Vec<String>,
     api_port: Option<u16>,
     image: Option<String>,
+    ingress: Option<bool>,
+    metrics: Option<bool>,
 }
 
 fn options(args: &[String]) -> Res<Options> {
-    let mut o = Options { nodes: None, ports: vec![], api_port: None, image: None };
+    let mut o = Options { nodes: None, ports: vec![], api_port: None, image: None, ingress: None, metrics: None };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let (flag, inline) = match a.split_once('=') {
@@ -190,6 +231,10 @@ fn options(args: &[String]) -> Res<Options> {
         let mut value = || inline.clone().or_else(|| it.next().cloned()).ok_or_else(|| format!("{flag} needs a value"));
         match flag {
             "--nodes" => o.nodes = Some(value()?.parse().ok().filter(|n| (1..=MAX_NODES).contains(n)).ok_or_else(|| format!("--nodes needs a number from 1 to {MAX_NODES}"))?),
+            "--ingress" => o.ingress = Some(true),
+            "--no-ingress" => o.ingress = Some(false),
+            "--metrics" => o.metrics = Some(true),
+            "--no-metrics" => o.metrics = Some(false),
             "-p" | "--publish" => o.ports.push(value()?),
             "--api-port" => o.api_port = Some(value()?.parse().map_err(|_| "--api-port needs a port number")?),
             "--image" => o.image = Some(value()?),
@@ -208,7 +253,7 @@ fn image_of(version: &str) -> String {
 }
 
 /// `docker run` for node `n`; `token` joins a worker to the control plane.
-fn run_args(n: u32, image: &str, o: &Options, token: Option<&str>) -> Vec<String> {
+fn run_args(n: u32, image: &str, o: &Options, server: &str, token: Option<&str>) -> Vec<String> {
     let name = node_name(n);
     let mut a: Vec<String> = ["run", "-d", "--name", &name, "--hostname", &name, "--network", NETWORK, "--privileged", "--restart", "always", "--tmpfs", "/run:exec", "-e", LEAN].map(String::from).into();
     for (suffix, path) in VOLUMES {
@@ -223,7 +268,7 @@ fn run_args(n: u32, image: &str, o: &Options, token: Option<&str>) -> Vec<String
             }
         }
     }
-    let command = format!("{BOOT}{}", if token.is_some() { AGENT } else { SERVER });
+    let command = format!("{BOOT}{}", if token.is_some() { AGENT } else { server });
     a.extend(["--entrypoint", "sh", image, "-c", &command].map(String::from));
     a
 }
@@ -237,16 +282,20 @@ fn enable(args: &[String]) -> Res<i32> {
     if cfg!(target_os = "linux") && docker_core::registry::rootless() {
         return Err("Kubernetes needs the rootful engine: run it with sudo".into());
     }
-    let changed = !o.ports.is_empty() || o.api_port.is_some() || o.image.is_some();
     let before = nodes()?;
-    let want = o.nodes.unwrap_or_else(|| volumes().map_or(1, |v| remembered_nodes(&v)));
+    let had = volumes()?;
+    let was = remembered_addons(&had);
+    let addons = Addons { ingress: o.ingress.unwrap_or(was.ingress), metrics: o.metrics.unwrap_or(was.metrics) };
+    let running_image = before.iter().find(|n| n.n == 1).map(|s| s.image.clone());
+    let changed = !o.ports.is_empty() || o.api_port.is_some() || addons != was || o.image.as_ref().is_some_and(|i| running_image.as_ref() != Some(i));
+    let want = o.nodes.unwrap_or_else(|| remembered_nodes(&had));
     if !output(&["network", "ls"])?.lines().any(|l| l.split_whitespace().any(|w| w == NETWORK)) {
         output(&["network", "create", NETWORK])?;
     }
     let server = before.iter().find(|n| n.n == 1);
-    let image = o.image.clone().or_else(|| server.map(|s| s.image.clone())).unwrap_or_else(|| IMAGE.into());
+    let image = o.image.clone().or_else(|| server.map(|s| s.image.clone())).or_else(|| remembered_image(&had)).unwrap_or_else(|| IMAGE.into());
     match server {
-        Some(s) if s.running && changed => return Err("Kubernetes is already running: `docker kubernetes disable` first to change its ports or version (the data is kept)".into()),
+        Some(s) if s.running && changed => return Err("Kubernetes is already running: `docker kubernetes disable` first to change its ports, version or add-ons (the data is kept)".into()),
         Some(s) if s.running => {}
         Some(_) if !changed => {
             output(&["start", NAME])?;
@@ -256,20 +305,22 @@ fn enable(args: &[String]) -> Res<i32> {
                 output(&["rm", "-f", NAME])?;
             }
             println!("Starting Kubernetes (the first time downloads about 85 MB)...");
-            start_node(&run_args(1, &image, &o, None))?;
+            let command = server_command(addons, had.iter().any(|v| v == HELM));
+            start_node(&run_args(1, &image, &o, &command, None))?;
         }
     }
+    remember(&had, addons, &image)?;
     println!("Waiting for the cluster to be ready...");
     wait_ready()?;
     // workers that are no longer wanted leave the cluster, and take their data with them
-    let had = volumes()?;
     for n in (want + 1)..=MAX_NODES {
         let exists = before.iter().any(|x| x.n == n);
         if !exists && !had.contains(&volume_name(n, "node")) {
             continue;
         }
         println!("Removing node {}", node_name(n));
-        output(&["exec", NAME, "kubectl", "delete", "node", &node_name(n), "--ignore-not-found"])?;
+        // retried: a cluster that is just coming back restarts its API server once
+        wait_for("the API server", || output(&["exec", NAME, "kubectl", "delete", "node", &node_name(n), "--ignore-not-found"]).map(|_| ()))?;
         if exists {
             output(&["rm", "-f", &node_name(n)])?;
         }
@@ -290,7 +341,7 @@ fn enable(args: &[String]) -> Res<i32> {
                     }
                     println!("Adding node {}", node_name(n));
                     added.push(node_name(n));
-                    start_node(&run_args(n, &image, &o, Some(&token)))?;
+                    start_node(&run_args(n, &image, &o, "", Some(&token)))?;
                 }
             }
         }
@@ -299,6 +350,9 @@ fn enable(args: &[String]) -> Res<i32> {
     // only call it ready after it has stayed ready past that
     let returning = server.is_none_or(|s| !s.running) && had.contains(&volume_name(1, "server"));
     wait_nodes(want, if returning { Duration::from_secs(12) } else { Duration::ZERO })?;
+    if !addons.ingress && had.iter().any(|v| v == HELM) {
+        remove_ingress()?;
+    }
     if !added.is_empty() {
         let images = loaded_images()?;
         if !images.is_empty() {
@@ -315,6 +369,45 @@ fn enable(args: &[String]) -> Res<i32> {
     println!("Kubernetes is ready with {want} node{}. kubectl context \"{CONTEXT}\" written to {}", if want == 1 { "" } else { "s" }, path.display());
     println!("Try: docker kubectl get nodes     (or your own kubectl)");
     Ok(0)
+}
+
+fn remember(had: &[String], addons: Addons, image: &str) -> Res {
+    let version = image.strip_prefix("rancher/k3s:").map(|tag| format!("{VERSION}{tag}"));
+    for (name, wanted) in [(INGRESS, addons.ingress), (METRICS, addons.metrics)] {
+        match (wanted, had.iter().any(|v| v == name)) {
+            (true, false) => drop(output(&["volume", "create", name])?),
+            (false, true) => drop(output(&["volume", "rm", name])?),
+            _ => {}
+        }
+    }
+    if addons.ingress && !had.iter().any(|v| v == HELM) {
+        output(&["volume", "create", HELM])?;
+    }
+    for old in had.iter().filter(|v| v.starts_with(VERSION) && Some(*v) != version.as_ref()) {
+        output(&["volume", "rm", old])?;
+    }
+    if let Some(v) = version
+        && !had.contains(&v)
+    {
+        output(&["volume", "create", &v])?;
+    }
+    Ok(())
+}
+
+/// Take Traefik out. k3s starts its own uninstall, but a cluster that is just coming back restarts itself in the
+/// middle of it and leaves Traefik running, so remove what it installed. (Nothing to do the next time.)
+fn remove_ingress() -> Res {
+    const TRAEFIK: &str = "app.kubernetes.io/name=traefik";
+    let commands: [&[&str]; 3] = [
+        &["-n", "kube-system", "delete", "deployment,service,serviceaccount,configmap", "-l", TRAEFIK],
+        &["delete", "ingressclass,clusterrole,clusterrolebinding", "-l", TRAEFIK],
+        &["-n", "kube-system", "delete", "secret", "-l", "owner=helm,name in (traefik,traefik-crd)"],
+    ];
+    for c in commands {
+        let args = [&["exec", NAME, "kubectl"], c, &["--ignore-not-found"]].concat();
+        wait_for("the API server", || output(&args).map(|_| ()))?;
+    }
+    Ok(())
 }
 
 fn kubectl_nodes() -> Res<String> {
@@ -503,6 +596,9 @@ fn local_files(args: &[String]) -> Res<(Vec<String>, Option<String>)> {
 }
 
 fn kubectl(args: &[String]) -> Res<i32> {
+    if args.iter().any(|a| a == "port-forward") {
+        return Err("port-forward would listen inside the cluster: use your own kubectl (`kubectl --context sasta-docker port-forward ...`), or a LoadBalancer service".into());
+    }
     let (args, text) = local_files(args)?;
     require_running()?;
     let tty = args.first().is_some_and(|a| a == "exec" || a == "attach" || a == "run" || a == "edit")
@@ -563,6 +659,9 @@ fn edit_config(path: &Path, change: impl FnOnce(Option<&str>) -> Res<String>) ->
         Err(e) => return Err(format!("{}: {e}", path.display()).into()),
     };
     let new = change(old.as_deref()).map_err(|e| format!("{}: {e} (left unchanged)", path.display()))?;
+    if old.as_ref() == Some(&new) {
+        return Ok(());
+    }
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
@@ -617,6 +716,12 @@ fn merge(old: Option<&str>, ours: &str) -> Res<String> {
 /// Take our cluster out again.
 fn remove(old: Option<&str>) -> Res<String> {
     let mut v = parse_config(old)?;
+    let ours = |v: &Value, list: &str| v.get(list).and_then(Value::as_sequence).map_or(0, Vec::len) > others(v, list).len();
+    if let Some(text) = old
+        && !["clusters", "users", "contexts"].iter().any(|l| ours(&v, l))
+    {
+        return Ok(text.to_string()); // nothing of ours in it: leave the file exactly as it is
+    }
     for list in ["clusters", "users", "contexts"] {
         v[list] = Value::Sequence(others(&v, list));
     }
@@ -652,6 +757,8 @@ current-context: default
         let back: Value = serde_yaml::from_str(&remove(Some(&once)).unwrap()).unwrap();
         assert_eq!(back["clusters"].as_sequence().unwrap().len(), 1);
         assert_eq!(back["current-context"], Value::from(""));
+        // a file without our cluster is not even reformatted
+        assert_eq!(remove(Some(mine)).unwrap(), mine);
         assert!(merge(Some("- not a config"), &ours).is_err());
         assert!(merge(None, &ours).unwrap().contains("kind: Config"));
     }
@@ -684,14 +791,29 @@ current-context: default
         assert_eq!((o.nodes, o.image.as_deref()), (Some(3), Some("rancher/k3s:v1.36.6-k3s1")));
         assert_eq!(image_of("1.35.10"), "rancher/k3s:v1.35.10-k3s1");
         assert!(options(&args(&["--nodes", "0"])).is_err() && options(&args(&["--nodes", "11"])).is_err());
-        let server = run_args(1, IMAGE, &o, None);
-        let worker = run_args(2, IMAGE, &o, Some("t0k"));
+        let server = run_args(1, IMAGE, &o, &server_command(Addons::default(), false), None);
+        let worker = run_args(2, IMAGE, &o, "", Some("t0k"));
         let (s, w) = (server.join(" "), worker.join(" "));
         assert!(s.contains("--privileged") && s.contains("-p 127.0.0.1:6443:6443 -p 8080:80") && s.contains("sasta-k8s-server:/var/lib/rancher/k3s") && s.contains("k3s server"));
         assert!(w.contains("--name sasta-kubernetes-2") && w.contains("sasta-k8s-2-server:/var/lib/rancher/k3s") && w.contains("K3S_TOKEN=t0k") && w.contains("k3s agent") && !w.contains(":6443:6443"));
         for a in [server, worker] {
             assert!(matches!(docker_core::cli::parse(a), Ok(docker_core::cli::Command::Run(_))));
         }
+    }
+
+    #[test]
+    fn add_ons_and_version_are_off_by_default_and_remembered() {
+        let off = server_command(Addons::default(), false);
+        let removed = server_command(Addons::default(), true);
+        assert!(removed.contains("--disable=traefik") && !removed.contains("helm"), "{removed}");
+        assert!(off.contains("--disable=traefik") && off.contains("--disable-helm-controller") && off.contains("--disable=metrics-server"));
+        let on = server_command(Addons { ingress: true, metrics: true }, false);
+        assert!(!on.contains("--disable"), "{on}");
+        let v = args(&[INGRESS, "sasta-k8s-opt-version-v1.36.6-k3s1", "sasta-k8s-node"]);
+        assert_eq!(remembered_addons(&v), Addons { ingress: true, metrics: false });
+        assert_eq!(remembered_image(&v).as_deref(), Some("rancher/k3s:v1.36.6-k3s1"));
+        let o = options(&args(&["--ingress", "--no-metrics"])).unwrap();
+        assert_eq!((o.ingress, o.metrics), (Some(true), Some(false)));
     }
 
     #[test]

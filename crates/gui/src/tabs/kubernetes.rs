@@ -13,6 +13,9 @@ pub const CONTAINER: &str = "sasta-kubernetes";
 pub struct UiState {
     /// Nodes to enable; 0 = follow the cluster.
     pub nodes: u32,
+    /// Ticked add-ons; None = follow the cluster.
+    pub ingress: Option<bool>,
+    pub metrics: Option<bool>,
     /// The app looked once, at startup, whether the cluster has to be started again.
     pub checked: bool,
 }
@@ -31,8 +34,23 @@ pub fn nodes(data: &Data) -> Vec<&Container> {
     v
 }
 
-fn enable(label: &str, nodes: u32) -> Cmd {
-    Cmd::Task(Task::new(label, &["kubernetes", "enable", "--nodes", &nodes.to_string()]))
+/// `kubernetes enable` with what was chosen; anything left alone comes back as it was.
+fn enable(label: &str, nodes: Option<u32>, ingress: Option<bool>, metrics: Option<bool>) -> Cmd {
+    let mut a: Vec<String> = vec!["kubernetes".into(), "enable".into()];
+    if let Some(n) = nodes {
+        a.extend(["--nodes".into(), n.to_string()]);
+    }
+    for (name, on) in [("ingress", ingress), ("metrics", metrics)] {
+        if let Some(on) = on {
+            a.push(if on { format!("--{name}") } else { format!("--no-{name}") });
+        }
+    }
+    Cmd::Task(Task { label: label.into(), steps: vec![a] })
+}
+
+/// `docker kubernetes` remembers an add-on as a volume of this name.
+fn remembered(data: &Data, addon: &str) -> bool {
+    data.volumes.iter().any(|v| v.name == format!("sasta-k8s-opt-{addon}"))
 }
 
 pub fn show(ui: &mut Ui, data: &Data, st: &mut UiState, out: &mut Vec<Cmd>) {
@@ -60,16 +78,23 @@ pub fn show(ui: &mut Ui, data: &Data, st: &mut UiState, out: &mut Vec<Cmd>) {
             if ui.add(egui::DragValue::new(&mut want).range(1..=10)).on_hover_text("Each extra node costs a few hundred MB of RAM").changed() {
                 st.nodes = want;
             }
-            if !running && theme::primary_button(ui, "▶ Enable") {
-                // without a choice, the cluster comes back with the nodes it had
-                if st.nodes == 0 {
-                    out.push(Cmd::Task(Task::new("Enable Kubernetes (the first time downloads about 85 MB)", &["kubernetes", "enable"])));
-                } else {
-                    out.push(enable("Enable Kubernetes", want));
+            let mut ingress = st.ingress.unwrap_or_else(|| remembered(data, "ingress"));
+            let mut metrics = st.metrics.unwrap_or_else(|| remembered(data, "metrics"));
+            ui.add_enabled_ui(!running, |ui| {
+                if ui.checkbox(&mut ingress, "Ingress").on_hover_text("Traefik on localhost:80 and :443. Costs extra memory. Disable the cluster to change it").changed() {
+                    st.ingress = Some(ingress);
                 }
+                if ui.checkbox(&mut metrics, "Metrics").on_hover_text("metrics-server, for kubectl top. Disable the cluster to change it").changed() {
+                    st.metrics = Some(metrics);
+                }
+            });
+            if !running && theme::primary_button(ui, "▶ Enable") {
+                // without a choice, the cluster comes back as it was
+                let nodes = (st.nodes != 0).then_some(want);
+                out.push(enable("Enable Kubernetes (the first time downloads about 85 MB)", nodes, st.ingress, st.metrics));
             }
             if running && want != have && theme::primary_button(ui, "Apply node count") {
-                out.push(enable(&format!("Resize Kubernetes to {want} nodes"), want));
+                out.push(enable(&format!("Resize Kubernetes to {want} nodes"), Some(want), None, None));
             }
             if found.is_some() && ui.button("■ Disable").on_hover_text("Stop the cluster; its data is kept").clicked() {
                 out.push(Cmd::Task(Task::new("Disable Kubernetes", &["kubernetes", "disable"])));
@@ -111,6 +136,6 @@ pub fn show(ui: &mut Ui, data: &Data, st: &mut UiState, out: &mut Vec<Cmd>) {
             }
         });
         ui.add_space(6.0);
-        ui.label(RichText::new("To run an image you built here, load it first: docker kubernetes load <image>").weak());
+        ui.label(RichText::new("A pod that asks for an image you built here gets it by itself (do not use imagePullPolicy: Always).").weak());
     }
 }

@@ -6,6 +6,7 @@ mod emulation;
 mod extra;
 mod format;
 mod kube_proxy;
+mod kubectl;
 mod kubernetes;
 mod swarm;
 mod vm;
@@ -46,6 +47,16 @@ fn main() -> ExitCode {
     #[cfg(unix)]
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+    // installed under the name `kubectl` (or `skubectl`) too: then this is that command
+    if let Some(name) = std::env::args_os().next().and_then(|a| kubectl::called_as(&a)) {
+        return match kubectl::run(name, std::env::args().skip(1).collect()) {
+            Ok(code) => ExitCode::from(code as u8),
+            Err(e) => {
+                eprintln!("{name}: {e}");
+                ExitCode::FAILURE
+            }
+        };
     }
     // `docker rm -f a b c`: Docker takes several names at once; run the command once for each
     let mut code = ExitCode::SUCCESS;
@@ -89,6 +100,17 @@ fn run(mut args: Vec<String>) -> ExitCode {
         let in_vm = !cfg!(target_os = "linux") && args.get(1).is_some_and(|a| a == "__proxy");
         return match if in_vm { vm::forward_args(args) } else { kubernetes::run(&args) } {
             Ok(code) => ExitCode::from(code as u8),
+            Err(e) => {
+                eprintln!("docker: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    // internal: run by Windows/macOS right after they started the VM
+    #[cfg(target_os = "linux")]
+    if args.first().is_some_and(|a| a == "__resume") {
+        return match commands::resume().and_then(|back| if back.iter().any(|n| n == "sasta-kubernetes") { kube_proxy::start() } else { Ok(()) }) {
+            Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("docker: {e}");
                 ExitCode::FAILURE

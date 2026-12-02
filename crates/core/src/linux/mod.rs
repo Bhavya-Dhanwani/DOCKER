@@ -30,6 +30,7 @@ pub use build::build;
 pub use cp::{cp, secure_join};
 pub use stdin::stdin_sock;
 pub use exec::exec;
+pub use cgroup::{clear as clear_leftovers, populated};
 pub use net::{refresh_hosts, reset_hosts};
 
 const DEFAULT_PATH: &str = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";

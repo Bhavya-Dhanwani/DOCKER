@@ -22,6 +22,14 @@ if [ "$1" = "--uninstall" ]; then
   if /usr/local/bin/docker --version 2>/dev/null | grep -q "build sasta"; then
     $SUDO rm -f /usr/local/bin/docker /usr/local/bin/docker-gui
   fi
+  # our kubectl is a link or a small script pointing at our program; a real one is left alone
+  for f in /usr/local/bin/kubectl /usr/local/bin/skubectl; do
+    if [ -L "$f" ]; then
+      case "$(readlink "$f")" in docker | */lib/sasta-docker/*) $SUDO rm -f "$f" ;; esac
+    elif [ -f "$f" ] && [ "$(head -c 2 "$f")" = '#!' ] && grep -q /lib/sasta-docker/ "$f"; then
+      $SUDO rm -f "$f"
+    fi
+  done
   $SUDO rm -f /usr/local/bin/docker-linux-* /usr/local/share/applications/sasta-docker.desktop
   # the `sdocker` commands: links (Linux) or small scripts (macOS) that point into our lib folder
   for f in /usr/local/bin/sdocker /usr/local/bin/sdocker-gui; do
@@ -65,6 +73,11 @@ case "$OS" in
     curl -fSL "$BASE/$FILE" -o "$TMP/$FILE"
     if [ "$NAME" = docker ]; then
       $SUDO installer -pkg "$TMP/$FILE" -target /
+      if [ -e /usr/local/bin/kubectl ] && [ ! -L /usr/local/bin/kubectl ]; then
+        echo "Keeping the kubectl that is already in /usr/local/bin"
+      else
+        $SUDO ln -sf docker /usr/local/bin/kubectl
+      fi
     else
       # unpack instead of installing: the package writes /usr/local/bin/docker, which here belongs to a real Docker
       pkgutil --expand-full "$TMP/$FILE" "$TMP/pkg"
@@ -73,7 +86,8 @@ case "$OS" in
       $SUDO cp "$TMP/pkg/Payload/usr/local/bin/"* "$LIB/"
       $SUDO chmod 755 "$LIB/"*
       # small scripts, not links: macOS would otherwise look for the other programs next to the link
-      for p in "$NAME:docker" "$NAME-gui:docker-gui"; do
+      $SUDO ln -sf docker "$LIB/skubectl"
+      for p in "$NAME:docker" "$NAME-gui:docker-gui" "skubectl:skubectl"; do
         $SUDO rm -f "/usr/local/bin/${p%:*}"
         printf '#!/bin/sh\nexec "%s/%s" "$@"\n' "$LIB" "${p#*:}" | $SUDO tee "/usr/local/bin/${p%:*}" >/dev/null
         $SUDO chmod 755 "/usr/local/bin/${p%:*}"

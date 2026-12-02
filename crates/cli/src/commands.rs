@@ -413,6 +413,85 @@ pub fn start(q: &str) -> Res {
     Ok(())
 }
 
+/// What to do with a container after the engine (the VM, the PC) went down.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, PartialEq)]
+enum After {
+    Leave,
+    /// It was cut off without an end being recorded: record one, or it would still be listed as running.
+    Close,
+    /// ... and its restart policy brings it back.
+    Start,
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn after_restart(e: &Entry, alive: bool, stopped: bool) -> After {
+    if alive || e.created || e.exit_code.is_some() {
+        return After::Leave;
+    }
+    let policy = e.config.as_ref().map(|c| c.restart);
+    if !stopped && policy.is_some_and(|p| p != docker_core::cli::Restart::No) { After::Start } else { After::Close }
+}
+
+/// An exclusive file lock, released explicitly: the container supervisors forked while it is held share the file,
+/// so just closing our descriptor would leave it locked for as long as they run.
+#[cfg(target_os = "linux")]
+struct Locked(std::fs::File);
+
+#[cfg(target_os = "linux")]
+impl Locked {
+    fn new(path: &std::path::Path) -> std::io::Result<Locked> {
+        let f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+        // SAFETY: `f` owns the descriptor
+        if unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&f), libc::LOCK_EX) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Locked(f))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Locked {
+    fn drop(&mut self) {
+        // SAFETY: as above
+        unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&self.0), libc::LOCK_UN) };
+    }
+}
+
+/// Start every interrupted container with a restart policy again, oldest first, as Docker's daemon does when it
+/// starts, and mark the other interrupted ones as exited. Returns the names of those started.
+#[cfg(target_os = "linux")]
+pub fn resume() -> Result<Vec<String>, Box<dyn Error>> {
+    if registry::rootless() {
+        return Ok(vec![]); // without cgroups "is it alive" cannot be answered this way
+    }
+    // two commands may find the VM just started: one of them does the work
+    let _lock = Locked::new(&registry::data_dir().join("resume.lock"))?;
+    let mut list = registry::list();
+    list.sort_by_key(|e| e.started_unix);
+    let mut back = vec![];
+    for e in list {
+        let next = after_restart(&e, platform::populated(&e.id), registry::stop_requested(&e.id));
+        if next == After::Leave {
+            continue;
+        }
+        platform::clear_leftovers(&e.id);
+        if next == After::Close {
+            registry::update(&e.id, |e| {
+                e.exit_code = Some(137);
+                e.restarting = false;
+                e.finished_unix = Some(registry::now_unix());
+            })?;
+            continue;
+        }
+        match start(&e.id) {
+            Ok(()) => back.push(e.label().to_string()),
+            Err(err) => eprintln!("docker: cannot restart {}: {err}", e.label()),
+        }
+    }
+    Ok(back)
+}
+
 pub fn restart(q: &str, timeout: u64) -> Res {
     if registry::find(q)?.running() {
         stop(q, timeout)?;
@@ -686,4 +765,21 @@ pub fn search(term: &str) -> Res {
         println!("{:<36} {:<50} {:>6} {:>8}", clip(h.repo_name, 35), clip(desc, 49), h.star_count, if h.is_official { "[OK]" } else { "" });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod resume_tests {
+    use super::{After, after_restart};
+    use docker_core::{cli::{Config, Restart}, registry::Entry};
+
+    #[test]
+    fn only_containers_cut_off_with_a_restart_policy_come_back() {
+        let with = |restart| Entry::new("a", &Config { restart, ..Config::default() }, 1);
+        let e = with(Restart::Always);
+        assert_eq!(after_restart(&e, false, false), After::Start);
+        assert_eq!(after_restart(&e, true, false), After::Leave);
+        assert_eq!(after_restart(&e, false, true), After::Close);
+        assert_eq!(after_restart(&Entry { exit_code: Some(0), ..e.clone() }, false, false), After::Leave);
+        assert_eq!(after_restart(&with(Restart::No), false, false), After::Close);
+    }
 }

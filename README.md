@@ -125,8 +125,8 @@ Every installer asks which command you want, and there are two choices:
 
 | Choice | Meaning |
 |---|---|
-| `docker` | Sasta Docker answers to `docker`, so existing scripts, Dockerfiles and tools work unchanged. Replaces the `docker` command of a Docker Desktop on your PATH. |
-| `sdocker` | Use Sasta Docker next to a real Docker: `sdocker run alpine echo hello`. The desktop app is `sdocker-gui` on Linux and macOS, `docker-gui` on Windows. |
+| `docker` | Sasta Docker answers to `docker`, so existing scripts, Dockerfiles and tools work unchanged. Replaces the `docker` command of a Docker Desktop on your PATH. Also adds `kubectl`. |
+| `sdocker` | Use Sasta Docker next to a real Docker: `sdocker run alpine echo hello`. The desktop app is `sdocker-gui` on Linux and macOS, `docker-gui` on Windows. Also adds `skubectl`, which talks to the Sasta Docker cluster. |
 
 The Windows installer shows it as a page; the Linux and macOS script asks in the terminal. To answer up front: `SASTA_CMD=sdocker` in front of the install command (Linux, macOS), or `$env:SASTA_CMD='sdocker'` before the PowerShell command, or `/CMDNAME=sdocker` for a silent Windows install. The examples below use `docker`.
 
@@ -212,21 +212,23 @@ A real cluster ([k3s](https://k3s.io), a certified Kubernetes), each node one co
 ```sh
 docker kubernetes enable                  # one node; adds the kubectl context "sasta-docker"
 docker kubernetes enable --nodes 3        # control plane + 2 workers; also resizes a running cluster (1 to 10)
-docker kubectl apply -f app.yaml          # the cluster's own kubectl; your own kubectl works too
-docker build -t myapp:1 .
-docker kubernetes load myapp:1            # copy a local image to every node, including nodes added later
+kubectl apply -f app.yaml                 # normal kubectl (`skubectl` with the sdocker choice)
+docker build -t myapp:1 .                 # a pod that asks for myapp:1 gets it by itself
 docker kubernetes status
 docker kubernetes disable                 # stop it, keep its data (`reset` deletes everything)
 ```
 
 - **Services on localhost:** a `LoadBalancer` service answers on `127.0.0.1:<its port>` and a `NodePort` on `127.0.0.1:<node port>` within a few seconds (TCP; a port something else already uses is skipped)
-- **Networking:** nodes share their own engine network and find each other by name; pods talk across nodes through flannel, with cluster DNS
-- **Version:** `--version v1.36.6` picks another Kubernetes release (default v1.37.2). Set it when enabling; going back to an older release on existing data is not supported
-- **Light:** ingress (Traefik), metrics-server and the Helm controller are left out. Measured idle on Windows ARM64: about 510-600 MB for the first node, 120-290 MB for each worker, about 0.9 GB for three nodes; a worker takes about 110 MB of disk
+- **Your images:** when a pod waits for an image only the engine has, it is copied into the cluster, and copied again after a rebuild (restart the pods to use it). Do not use `imagePullPolicy: Always`, the default for `:latest`. `docker kubernetes load <image>` does the copy by hand
+- **Networking:** nodes share their own engine network and find each other by name; pods talk across nodes through flannel, with cluster DNS; persistent volumes use k3s's local-path storage
+- **Add-ons, off by default:** `--ingress` (Traefik on `127.0.0.1:80` and `:443`) and `--metrics` (`kubectl top`); `--no-ingress`, `--no-metrics` turn them off. To change them, `disable` first
+- **Version:** `--version v1.36.6` picks another Kubernetes release (default v1.37.2). Version and add-ons are remembered until `reset`; going back to an older release on existing data is not supported
+- **Light:** measured idle on Windows ARM64: about 0.5-0.65 GB for the first node and about 250 MB for each worker (1.7 GB for five nodes). A new single-node cluster took 157 MB of disk, each worker about 110 MB. With both add-ons one node used about 1.2 GB of RAM and 1.7 GB of disk
+- **After a restart of the PC or the VM:** the next `docker` command (or opening the app) starts the VM and brings the cluster back
+- The installers add `kubectl` (`skubectl` with the `sdocker` choice). It runs the official kubectl: one already on your PATH, otherwise a copy downloaded once from dl.k8s.io (about 55 MB, checksum checked). A kubectl that comes earlier on your PATH, such as Docker Desktop's, is used instead and works with this cluster too
 - Your kubeconfig (`~/.kube/config`, or `KUBECONFIG`) keeps its other clusters; a copy of the old file is saved as `config.sasta-backup`
-- After a restart of the PC or the VM, open the app or run `docker kubernetes enable`; the nodes and data come back
 - Several nodes on one PC show how an app behaves across nodes; they do not protect against the PC failing
-- Needs the rootful engine. Tested on Windows (ARM64, WSL2); not yet tried on native Linux or macOS
+- Needs the rootful engine. Tested on Windows (ARM64, WSL2) and by running the commands inside that Linux; not yet tried on a separate Linux machine, macOS or Intel PCs
 
 ### 7. Other Docker tools
 

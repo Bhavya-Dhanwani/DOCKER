@@ -20,7 +20,7 @@ mod store;
 pub use error::{Error, Result};
 pub use add::{extract_archive, fetch_url, is_url, url_filename};
 pub use archive::{load, save};
-pub use auth::{base64_decode, login, logout};
+pub use auth::{base64 as base64_encode, base64_decode, login, logout};
 pub use ignore::{expand_glob, expand_with, Ignore};
 pub use info::{history, inspect, manifest_inspect, HistoryRow};
 pub use pull::{pull, pull_for, pull_into};

@@ -2,13 +2,16 @@
 //! asks first for `docker.io` names. It answers only for images made here (built, tagged from a build); for anything
 //! else it says "not found" and containerd goes on to Docker Hub. So `imagePullPolicy: Always` and untagged images
 //! work, and a rebuild is what the next pod gets.
+//!
+//! Every request needs a node's password (made by the node, kept in its own files): traffic from a pod reaches us
+//! with the node's address, and a pod must not be able to read the images on this machine.
 use docker_core::{networks, registry};
 use docker_image::{Reference, Store};
 use std::{
     error::Error,
     fs,
     io::{self, BufRead, BufReader, Read, Write},
-    net::{IpAddr, SocketAddr, TcpListener, TcpStream},
+    net::{SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     thread,
@@ -51,7 +54,13 @@ fn route(path: &str) -> Option<Wanted> {
     hex(digest).map(|h| Wanted::Blob(h.to_string()))
 }
 
+/// `Basic base64("sasta:<password>")` of a node.
+pub fn credential(password: &str) -> String {
+    format!("Basic {}", docker_image::base64_encode(format!("sasta:{password}").as_bytes()))
+}
+
 struct Shared {
+    allowed: Box<dyn Fn(&str) -> bool + Send + Sync>,
     dir: PathBuf,
     /// One image is packed at a time (containerd asks for the same one several times at once).
     packing: Mutex<()>,
@@ -89,13 +98,23 @@ fn answer(shared: &Shared, stream: TcpStream) -> Res {
     lines.read_line(&mut first)?;
     let mut words = first.split_whitespace();
     let (method, path) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+    let mut authorization = String::new();
     loop {
         let mut header = String::new();
         if lines.read_line(&mut header)? == 0 || header.trim().is_empty() {
             break;
         }
+        if let Some((name, value)) = header.split_once(':')
+            && name.eq_ignore_ascii_case("authorization")
+        {
+            authorization = value.trim().to_string();
+        }
     }
     let mut out = stream;
+    if !(shared.allowed)(&authorization) {
+        reply(&mut out, "401 Unauthorized", "WWW-Authenticate: Basic realm=\"sasta\"\r\n", 0)?;
+        return Ok(());
+    }
     if method != "GET" && method != "HEAD" {
         reply(&mut out, "405 Method Not Allowed", "", 0)?;
         return Ok(());
@@ -132,11 +151,10 @@ fn answer(shared: &Shared, stream: TcpStream) -> Res {
     Ok(())
 }
 
-/// Serve in the background for as long as the process lives. Only the cluster's nodes are answered: other containers
-/// on the machine have no business reading its images.
-pub fn start(network: &str, dir: &Path, is_node: impl Fn(IpAddr) -> bool + Send + 'static) {
+/// Serve in the background for as long as the process lives. `allowed` judges the `Authorization` header.
+pub fn start(network: &str, dir: &Path, allowed: impl Fn(&str) -> bool + Send + Sync + 'static) {
     let address = SocketAddr::from((networks::subnet_of(Some(network)).gateway(), PORT));
-    let shared = Arc::new(Shared { dir: dir.to_path_buf(), packing: Mutex::new(()) });
+    let shared = Arc::new(Shared { allowed: Box::new(allowed), dir: dir.to_path_buf(), packing: Mutex::new(()) });
     thread::spawn(move || {
         // the bridge (and with it the address) exists once a node runs
         let listener = loop {
@@ -147,9 +165,6 @@ pub fn start(network: &str, dir: &Path, is_node: impl Fn(IpAddr) -> bool + Send 
         };
         println!("sharing local images with the cluster on {address}");
         for stream in listener.incoming().flatten() {
-            if !stream.peer_addr().is_ok_and(|a| is_node(a.ip())) {
-                continue;
-            }
             let shared = shared.clone();
             thread::spawn(move || {
                 if let Err(e) = answer(&shared, stream) {
@@ -163,6 +178,25 @@ pub fn start(network: &str, dir: &Path, is_node: impl Fn(IpAddr) -> bool + Send 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nothing_is_served_without_a_node_password() {
+        let ask = |header: &str| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let to = listener.local_addr().unwrap();
+            let want = credential("s3cret");
+            let shared = Arc::new(Shared { allowed: Box::new(move |a| a == want), dir: PathBuf::new(), packing: Mutex::new(()) });
+            let t = thread::spawn(move || answer(&shared, listener.accept().unwrap().0).unwrap());
+            let mut c = TcpStream::connect(to).unwrap();
+            write!(c, "GET /v2/ HTTP/1.1\r\n{header}\r\n").unwrap();
+            let mut reply = String::new();
+            c.read_to_string(&mut reply).unwrap();
+            t.join().unwrap();
+            reply
+        };
+        assert!(ask("").starts_with("HTTP/1.1 401") && ask("Authorization: Basic bm9wZQ==\r\n").starts_with("HTTP/1.1 401"));
+        assert!(ask(&format!("authorization: {}\r\n", credential("s3cret"))).starts_with("HTTP/1.1 200"));
+    }
 
     #[test]
     fn registry_paths_are_understood_and_nothing_escapes() {

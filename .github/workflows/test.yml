@@ -1,0 +1,53 @@
+name: test
+# Unit tests on every system we ship for, and the Linux end-to-end suites on a real (Intel) Linux machine.
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025, windows-11-arm, macos-14, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev
+      - run: cargo test --workspace
+
+  end-to-end:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools nftables
+          rustup target add x86_64-unknown-linux-musl
+      - run: cargo build --release -p docker-cli --target x86_64-unknown-linux-musl
+      - name: suites (as root, one store with alpine)
+        run: |
+          bin="$PWD/target/x86_64-unknown-linux-musl/release/docker"
+          sudo ln -sf "$bin" /usr/local/bin/docker-under-test
+          sudo RUST_DOCKER_HOME=/root/base "$bin" pull alpine
+          failed=""
+          for s in e2e e2e-security e2e-ops e2e-net e2e-net2 e2e-netname e2e-flags e2e-build e2e-build2 e2e-build3 \
+                   e2e-compose e2e-compose2 e2e-compat e2e-save e2e-push e2e-registry2 e2e-api e2e-tty e2e-swarm e2e-swarm2; do
+            home=""
+            case $s in e2e-compose2|e2e-flags|e2e-swarm2|e2e-compat)
+              sudo rm -rf /root/run-$s && sudo mkdir -p /root/run-$s && sudo cp -r /root/base/store /root/run-$s/store
+              home="RUST_DOCKER_HOME=/root/run-$s" ;;
+            esac
+            echo "::group::$s"
+            sudo env DOCKER="$bin" $home timeout 420 sh scripts/$s.sh "$bin" /root/base/store < /dev/null || failed="$failed $s"
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then echo "failed:$failed"; exit 1; fi

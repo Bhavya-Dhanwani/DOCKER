@@ -41,7 +41,10 @@ const VOLUMES: [(&str, &str); 5] = [
 const BOOT: &str = "mkdir -p /sys/fs/cgroup/init; \
 for p in $(cat /sys/fs/cgroup/cgroup.procs); do echo $p > /sys/fs/cgroup/init/cgroup.procs 2>/dev/null; done; \
 for c in $(cat /sys/fs/cgroup/cgroup.controllers); do echo +$c > /sys/fs/cgroup/cgroup.subtree_control; done; \
-mount --make-rshared /; mkdir -p /etc/rancher/k3s; GW=$(ip route | awk '/^default/{print $3}'); printf 'mirrors:\n  docker.io:\n    endpoint:\n      - \"http://%s:5757\"\n' \"$GW\" > /etc/rancher/k3s/registries.yaml; ";
+mount --make-rshared /; mkdir -p /etc/rancher/k3s; GW=$(ip route | awk '/^default/{print $3}'); \
+[ -s /etc/rancher/sasta-mirror.token ] || (umask 077; head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \\n' > /etc/rancher/sasta-mirror.token); \
+T=$(cat /etc/rancher/sasta-mirror.token); \
+rm -f /etc/rancher/k3s/registries.yaml; (umask 077; printf 'mirrors:\\n  docker.io:\\n    endpoint:\\n      - \"http://%s:5757\"\\nconfigs:\\n  \"%s:5757\":\\n    auth:\\n      username: sasta\\n      password: %s\\n' $GW $GW $T > /etc/rancher/k3s/registries.yaml); ";
 /// k3s's own load balancer is off: the forwarder is the load balancer, and says so on the service
 /// (`EXTERNAL-IP localhost`, as in Docker Desktop). That also saves its pods on every node.
 const SERVER: &str = "exec /bin/k3s server --tls-san=127.0.0.1 --disable=servicelb";
@@ -521,6 +524,15 @@ fn status() -> Res<i32> {
     Ok(0)
 }
 
+/// The passwords the nodes made for pulling this engine's images (read from their volumes, beside the engine).
+pub fn mirror_passwords() -> Vec<String> {
+    (1..=MAX_NODES)
+        .filter_map(|n| fs::read_to_string(docker_core::volumes::path(&volume_name(n, "node")).join("sasta-mirror.token")).ok())
+        .map(|t| t.trim().to_string())
+        .filter(|t| t.len() >= 32)
+        .collect()
+}
+
 fn deploy(args: &[String]) -> Res<i32> {
     let (mut folder, mut only, mut build) = (PathBuf::from("."), vec![], true);
     let mut it = args.iter();
@@ -847,6 +859,7 @@ current-context: default
         let server = run_args(1, IMAGE, &o, &server_command(Addons::default(), false), None);
         let worker = run_args(2, IMAGE, &o, "", Some("t0k"));
         let (s, w) = (server.join(" "), worker.join(" "));
+        assert!(s.contains("sasta-mirror.token") && s.contains("configs:") && w.contains("sasta-mirror.token"));
         assert!(s.contains("--privileged") && s.contains("-p 127.0.0.1:6443:6443 -p 8080:80") && s.contains("sasta-k8s-server:/var/lib/rancher/k3s") && s.contains("k3s server"));
         assert!(w.contains("--name sasta-kubernetes-2") && w.contains("sasta-k8s-2-server:/var/lib/rancher/k3s") && w.contains("K3S_TOKEN=t0k") && w.contains("k3s agent") && !w.contains(":6443:6443"));
         for a in [server, worker] {

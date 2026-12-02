@@ -402,11 +402,18 @@ JSON (<code>serde</code>), YAML, TOML, tar
 |---|---|
 | **Linux** | Native: namespaces, cgroup v2, overlayfs, `pivot_root`. Run as root, or rootless. |
 | **Windows** | The same engine inside a small hidden WSL2 distro: `docker vm init` once, then use the CLI as on Linux (`docker run -v C:\data:/data ...` works; paths are translated). **Without WSL2** the app still runs in native mode: `docker run <folder> <program>` runs a Windows program under a Job Object with memory and CPU caps. |
-| **macOS** | The same engine in a Lima VM. The driver is written and compiled but has not been tried on a real Mac yet. |
+| **macOS** | The same engine in a Lima VM. The engine has run on Linux and macOS (the author's own runs). Kubernetes, multi-platform builds and the newest changes have not been run on a Mac yet |
 
 ---
 
 ## Testing
+
+| Platform | State |
+|---|---|
+| Windows ARM64 | tested end to end, including Kubernetes and the app |
+| Linux (inside WSL2, ARM64) | the end-to-end suites below pass; run in an isolated test container, where only the "no leftover mounts" check cannot pass |
+| Linux, macOS | the engine runs (author's own runs); Kubernetes and multi-platform builds not yet run there |
+| Windows Intel/AMD | the installer builds and the program runs under emulation on ARM; not yet tried on an Intel PC |
 
 - Unit tests for every crate: `cargo test --workspace`
 - End-to-end suites in `scripts/` (Linux, run as root, offline): containers, networking (TCP/UDP/IPv6/subnets), user-defined networks, builds, security, registry, save/load, compose, terminals and healthchecks, Swarm-lite, Engine API, rootless

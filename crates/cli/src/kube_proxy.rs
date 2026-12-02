@@ -357,10 +357,9 @@ fn pipe(client: TcpStream, to: SocketAddr) {
 
 /// The forwarder itself: lives as long as the cluster's first node does.
 pub fn serve(node_name: &str, kubeconfig: impl Fn() -> Res<String>) -> Res {
-    // the nodes pull this engine's own images from here (the node's name, `-2`, ... are the cluster's containers)
-    let first = node_name.to_string();
-    crate::mirror::start(crate::kubernetes::NETWORK, &dir().join("images"), move |ip| {
-        registry::list().iter().any(|e| e.running() && e.name.as_deref().is_some_and(|n| n == first || n.starts_with(&format!("{first}-"))) && e.ip.as_deref() == Some(ip.to_string().as_str()))
+    // the nodes pull this engine's own images from here, each with the password it keeps in its files
+    crate::mirror::start(crate::kubernetes::NETWORK, &dir().join("images"), |authorization| {
+        crate::kubernetes::mirror_passwords().iter().any(|p| crate::mirror::credential(p) == authorization)
     });
     let mut open: Vec<Forward> = vec![];
     let mut busy: HashSet<(u16, bool)> = HashSet::new(); // ports somebody else holds: say so once

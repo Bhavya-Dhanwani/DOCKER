@@ -14,6 +14,7 @@ mod push;
 mod reference;
 mod remote;
 mod search;
+mod share;
 mod store;
 
 pub use error::{Error, Result};
@@ -24,6 +25,7 @@ pub use ignore::{expand_glob, expand_with, Ignore};
 pub use info::{history, inspect, manifest_inspect, HistoryRow};
 pub use pull::{pull, pull_for, pull_into};
 pub use search::{search, Hit};
+pub use share::{export, is_local, Shared};
 #[cfg(target_os = "linux")]
 pub use layer::unpack_rootless;
 pub use push::{push, push_platforms};

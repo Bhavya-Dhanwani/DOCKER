@@ -5,9 +5,11 @@ mod compose;
 mod emulation;
 mod extra;
 mod format;
+mod kube_deploy;
 mod kube_proxy;
 mod kubectl;
 mod kubernetes;
+mod mirror;
 mod swarm;
 mod vm;
 

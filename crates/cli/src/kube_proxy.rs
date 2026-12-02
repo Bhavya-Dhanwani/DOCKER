@@ -67,8 +67,33 @@ pub fn start() -> Res {
     Ok(())
 }
 
-/// (host port, is it UDP) -> the node port behind it. A LoadBalancer also answers on its own service port.
-fn wanted(services: &Value) -> BTreeMap<(u16, bool), u16> {
+/// Where a forwarded port goes: the node port, and, for a service with `externalTrafficPolicy: Local` (ingress-nginx
+/// has it), the (namespace, label selector) of its pods, since only a node that runs one of them takes the traffic.
+#[derive(Debug, Clone, PartialEq)]
+struct Behind {
+    node_port: u16,
+    local: Option<(String, String)>,
+}
+
+fn local_pods(service: &Value) -> Option<(String, String)> {
+    if service["spec"]["externalTrafficPolicy"] != "Local" {
+        return None;
+    }
+    let labels: Vec<String> = service["spec"]["selector"].as_object()?.iter().filter_map(|(k, v)| Some(format!("{k}={}", v.as_str()?))).collect();
+    (!labels.is_empty()).then_some(())?;
+    Some((service["metadata"]["namespace"].as_str()?.to_string(), labels.join(",")))
+}
+
+/// The node of a pod that is running and ready.
+fn node_of_a_ready_pod(pods: &Value) -> Option<&str> {
+    pods["items"].as_array()?.iter().find(|p| {
+        p["status"]["conditions"].as_array().into_iter().flatten().any(|c| c["type"] == "Ready" && c["status"] == "True")
+    })?["spec"]["nodeName"]
+        .as_str()
+}
+
+/// (host port, is it UDP) -> what is behind it. A LoadBalancer also answers on its own service port.
+fn wanted(services: &Value) -> BTreeMap<(u16, bool), Behind> {
     let mut map = BTreeMap::new();
     let mut balanced = vec![];
     for s in services["items"].as_array().into_iter().flatten() {
@@ -80,18 +105,40 @@ fn wanted(services: &Value) -> BTreeMap<(u16, bool), u16> {
             let port = |k: &str| p[k].as_u64().and_then(|n| u16::try_from(n).ok());
             let (Some(node), proto @ ("TCP" | "UDP")) = (port("nodePort"), p["protocol"].as_str().unwrap_or("TCP")) else { continue };
             let udp = proto == "UDP";
-            map.insert((node, udp), node);
+            let behind = Behind { node_port: node, local: local_pods(s) };
+            map.insert((node, udp), behind.clone());
             if kind == "LoadBalancer"
                 && let Some(own) = port("port")
             {
-                balanced.push(((own, udp), node));
+                balanced.push(((own, udp), behind));
             }
         }
     }
-    for (own, node) in balanced {
-        map.entry(own).or_insert(node);
+    for (own, behind) in balanced {
+        map.entry(own).or_insert(behind);
     }
     map
+}
+
+/// What a LoadBalancer service is told it got: the same words Docker Desktop shows.
+const PUBLISHED: &str = r#"{"status":{"loadBalancer":{"ingress":[{"hostname":"localhost"}]}}}"#;
+
+/// LoadBalancer services that do not say `localhost` yet: (namespace, name).
+fn unpublished(services: &Value) -> Vec<(String, String)> {
+    services["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|s| s["spec"]["type"] == "LoadBalancer" && s["status"]["loadBalancer"]["ingress"][0]["hostname"] != "localhost")
+        .filter_map(|s| Some((s["metadata"]["namespace"].as_str()?.to_string(), s["metadata"]["name"].as_str()?.to_string())))
+        .collect()
+}
+
+fn publish(ip: &str, certs: &[PathBuf; 3], namespace: &str, name: &str) {
+    let _ = curl(ip, certs, &format!("namespaces/{namespace}/services/{name}/status"))
+        .args(["-X", "PATCH", "-H", "Content-Type: application/merge-patch+json", "-d", PUBLISHED])
+        .stdout(Stdio::null())
+        .status();
 }
 
 /// The client certificate of the cluster's admin, as files for curl.
@@ -121,19 +168,23 @@ fn write_private(path: &Path, bytes: &[u8]) -> Res {
     Ok(())
 }
 
-/// One GET from the API server.
-fn api(ip: &str, certs: &[PathBuf; 3], path: &str) -> Option<Value> {
-    let out = Command::new("curl")
-        .args(["-sSf", "--max-time", "10", "--cacert"])
+/// curl, as the cluster's admin, for a path under the API server's `/api/v1/`.
+fn curl(ip: &str, certs: &[PathBuf; 3], path: &str) -> Command {
+    let mut c = Command::new("curl");
+    c.args(["-sSf", "--max-time", "10", "--cacert"])
         .arg(&certs[0])
         .arg("--cert")
         .arg(&certs[1])
         .arg("--key")
         .arg(&certs[2])
         .arg(format!("https://{ip}:6443/api/v1/{path}"))
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+        .stderr(Stdio::null());
+    c
+}
+
+/// One GET from the API server.
+fn api(ip: &str, certs: &[PathBuf; 3], path: &str) -> Option<Value> {
+    let out = curl(ip, certs, path).output().ok()?;
     out.status.success().then(|| serde_json::from_slice(&out.stdout).ok()).flatten()
 }
 
@@ -197,6 +248,7 @@ struct Forward {
     port: u16,
     udp: bool,
     node: Arc<AtomicU16>,
+    ip: NodeIp,
     stop: Arc<AtomicBool>,
     thread: thread::JoinHandle<()>,
 }
@@ -211,6 +263,7 @@ impl Forward {
     fn open(port: u16, udp: bool, node: u16, ip: NodeIp) -> io::Result<Forward> {
         let node = Arc::new(AtomicU16::new(node));
         let stop = Arc::new(AtomicBool::new(false));
+        let own = ip.clone();
         let (n, s) = (node.clone(), stop.clone());
         let (port, thread) = if udp {
             let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, port))?;
@@ -234,7 +287,7 @@ impl Forward {
             });
             (port, thread)
         };
-        Ok(Forward { port, udp, node, stop, thread })
+        Ok(Forward { port, udp, node, ip: own, stop, thread })
     }
 
     /// Stop listening and free the port.
@@ -304,7 +357,11 @@ fn pipe(client: TcpStream, to: SocketAddr) {
 
 /// The forwarder itself: lives as long as the cluster's first node does.
 pub fn serve(node_name: &str, kubeconfig: impl Fn() -> Res<String>) -> Res {
-    let ip = Arc::new(std::sync::Mutex::new(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+    // the nodes pull this engine's own images from here (the node's name, `-2`, ... are the cluster's containers)
+    let first = node_name.to_string();
+    crate::mirror::start(crate::kubernetes::NETWORK, &dir().join("images"), move |ip| {
+        registry::list().iter().any(|e| e.running() && e.name.as_deref().is_some_and(|n| n == first || n.starts_with(&format!("{first}-"))) && e.ip.as_deref() == Some(ip.to_string().as_str()))
+    });
     let mut open: Vec<Forward> = vec![];
     let mut busy: HashSet<(u16, bool)> = HashSet::new(); // ports somebody else holds: say so once
     let mut certs = None;
@@ -318,20 +375,35 @@ pub fn serve(node_name: &str, kubeconfig: impl Fn() -> Res<String>) -> Res {
             continue;
         };
         missing = 0;
-        if let (Ok(a), Ok(mut slot)) = (address.parse(), ip.lock()) {
-            *slot = a;
-        }
+        let first: IpAddr = address.parse().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
         if certs.is_none() {
             certs = kubeconfig().and_then(|c| certificates(&c)).ok();
         }
         match certs.as_ref().map(|c| api(&address, c, "services")) {
             Some(Some(list)) => {
+                if let Some(c) = &certs {
+                    for (namespace, name) in unpublished(&list) {
+                        publish(&address, c, &namespace, &name);
+                    }
+                }
                 let want = wanted(&list);
+                // the first node takes any service's traffic, except a `Local` one's: that goes to a node running its pod
+                let to = |b: &Behind| -> IpAddr {
+                    let (Some((namespace, selector)), Some(c)) = (&b.local, &certs) else { return first };
+                    let query = selector.replace('%', "%25").replace('=', "%3D").replace(',', "%2C").replace('/', "%2F");
+                    api(&address, c, &format!("namespaces/{namespace}/pods?labelSelector={query}"))
+                        .and_then(|pods| node_of_a_ready_pod(&pods).and_then(|n| registry::find(n).ok()))
+                        .and_then(|node| node.ip?.parse().ok())
+                        .unwrap_or(first)
+                };
                 let mut keep = vec![];
                 for f in open.drain(..) {
                     match want.get(&(f.port, f.udp)) {
-                        Some(&n) => {
-                            f.node.store(n, Ordering::Relaxed);
+                        Some(b) => {
+                            f.node.store(b.node_port, Ordering::Relaxed);
+                            if let Ok(mut slot) = f.ip.lock() {
+                                *slot = to(b);
+                            }
                             keep.push(f);
                         }
                         None => f.close(),
@@ -339,12 +411,13 @@ pub fn serve(node_name: &str, kubeconfig: impl Fn() -> Res<String>) -> Res {
                 }
                 open = keep;
                 busy.retain(|p| want.contains_key(p));
-                for (&(port, udp), &n) in &want {
+                for (&(port, udp), b) in &want {
+                    let n = b.node_port;
                     if open.iter().any(|f| f.port == port && f.udp == udp) {
                         continue;
                     }
                     let name = if udp { format!("{port}/udp") } else { port.to_string() };
-                    match Forward::open(port, udp, n, ip.clone()) {
+                    match Forward::open(port, udp, n, Arc::new(std::sync::Mutex::new(to(b)))) {
                         Ok(f) => {
                             busy.remove(&(port, udp));
                             println!("127.0.0.1:{name} -> node port {n}");
@@ -380,7 +453,19 @@ mod tests {
             { "spec": { "type": "LoadBalancer", "ports": [{ "port": 8080, "nodePort": 31000, "protocol": "TCP" }, { "port": 53, "nodePort": 31001, "protocol": "UDP" }] } },
             { "spec": { "type": "NodePort", "ports": [{ "port": 80, "nodePort": 30080 }] } },
         ]});
-        assert_eq!(wanted(&v).into_iter().collect::<Vec<_>>(), [((53, true), 31001), ((8080, false), 31000), ((30080, false), 30080), ((31000, false), 31000), ((31001, true), 31001)]);
+        let got: Vec<_> = wanted(&v).into_iter().map(|(k, b)| (k, b.node_port, b.local)).collect();
+        assert_eq!(got.iter().map(|(k, n, _)| (*k, *n)).collect::<Vec<_>>(), [((53, true), 31001), ((8080, false), 31000), ((30080, false), 30080), ((31000, false), 31000), ((31001, true), 31001)]);
+        assert!(got.iter().all(|(.., local)| local.is_none()));
+    }
+
+    #[test]
+    fn a_local_traffic_service_goes_to_a_node_with_a_ready_pod() {
+        let v = serde_json::json!({ "items": [{ "metadata": { "namespace": "ing" }, "spec": { "type": "LoadBalancer", "externalTrafficPolicy": "Local",
+            "selector": { "app.kubernetes.io/name": "n" }, "ports": [{ "port": 80, "nodePort": 30001 }] } }] });
+        assert_eq!(wanted(&v)[&(80, false)].local, Some(("ing".into(), "app.kubernetes.io/name=n".into())));
+        let pod = |node: &str, ready: &str| serde_json::json!({ "spec": { "nodeName": node }, "status": { "conditions": [{ "type": "Ready", "status": ready }] } });
+        assert_eq!(node_of_a_ready_pod(&serde_json::json!({ "items": [pod("a", "False"), pod("b", "True")] })), Some("b"));
+        assert_eq!(node_of_a_ready_pod(&serde_json::json!({ "items": [] })), None);
     }
 
     #[cfg(target_os = "linux")]
@@ -408,6 +493,17 @@ mod tests {
         let port = f.port;
         f.close();
         UdpSocket::bind(("127.0.0.1", port)).unwrap_or_else(|_| panic!("port still held"));
+    }
+
+    #[test]
+    fn load_balancers_without_the_localhost_status_get_it() {
+        let svc = |kind: &str, name: &str, status: Value| serde_json::json!({ "metadata": { "namespace": "d", "name": name }, "spec": { "type": kind }, "status": status });
+        let v = serde_json::json!({ "items": [
+            svc("LoadBalancer", "new", serde_json::json!({ "loadBalancer": {} })),
+            svc("LoadBalancer", "done", serde_json::from_str::<Value>(PUBLISHED).unwrap()["status"].clone()),
+            svc("NodePort", "np", Value::Null),
+        ]});
+        assert_eq!(unpublished(&v), [("d".to_string(), "new".to_string())]);
     }
 
     #[test]

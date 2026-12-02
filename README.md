@@ -227,12 +227,14 @@ docker kubernetes enable                  # one node; adds the kubectl context "
 docker kubernetes enable --nodes 3        # control plane + 2 workers; also resizes a running cluster (1 to 10)
 kubectl apply -f app.yaml                 # normal kubectl (`skubectl` with the sdocker choice)
 docker build -t myapp:1 .                 # a pod that asks for myapp:1 gets it by itself
+docker kubernetes deploy ./my-app         # build and apply a project that has a skaffold.yaml
 docker kubernetes status
 docker kubernetes disable                 # stop it, keep its data (`reset` deletes everything)
 ```
 
 - **Services on localhost:** a `LoadBalancer` service answers on `127.0.0.1:<its port>` and a `NodePort` on `127.0.0.1:<node port>` within a few seconds (TCP and UDP; a port something else already uses is skipped). On Windows, WSL passes only TCP from the VM to Windows: UDP services answer inside the VM, on Linux and, through Lima, on macOS
-- **Your images:** when a pod waits for an image only the engine has, it is copied into the cluster, and copied again after a rebuild (restart the pods to use it). Do not use `imagePullPolicy: Always`, the default for `:latest`. `docker kubernetes load <image>` does the copy by hand
+- **Your images, as in Docker Desktop:** the cluster pulls images made on this engine (built, committed, imported) straight from it, so untagged images, `:latest` and `imagePullPolicy: Always` work, and a new pod gets the latest build. Names the engine only pulled from a registry come from that registry. `docker kubernetes load <image>` still copies one into the nodes by hand
+- **A project with a `skaffold.yaml`:** `docker kubernetes deploy [folder] [--only image,...]` builds its images and applies its `rawYaml` manifests, without skaffold (its hooks, file sync and port forwarding are not run)
 - **Networking:** nodes share their own engine network and find each other by name; pods talk across nodes through flannel, with cluster DNS; persistent volumes use k3s's local-path storage
 - **Autoscaling and `kubectl top`:** metrics-server is on by default (`--no-metrics` turns it off), so a HorizontalPodAutoscaler works
 - **Ingress, off by default:** `--ingress` runs Traefik on `127.0.0.1:80` and `:443`. It also serves Ingress objects written for ingress-nginx (`ingressClassName: nginx` and `nginx.ingress.kubernetes.io/...` annotations): regex `rewrite-target` and host and path rules work; some annotations behave a little differently, as Traefik is not nginx. To change add-ons, `disable` first

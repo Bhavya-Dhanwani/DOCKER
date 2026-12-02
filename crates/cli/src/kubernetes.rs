@@ -4,7 +4,7 @@
 //! the first one the control plane (which also runs pods), the others workers.
 //! Every step is an ordinary `docker` command run through this same binary, so Windows and macOS reach the VM the
 //! usual way; only the kubeconfig and the files given to `kubectl -f` are handled on this computer.
-use crate::kube_proxy;
+use crate::{kube_deploy, kube_proxy};
 use serde_yaml::{Mapping, Value};
 use std::{
     error::Error,
@@ -23,7 +23,7 @@ const NAME: &str = "sasta-kubernetes";
 /// The kubeconfig context, cluster and user.
 const CONTEXT: &str = "sasta-docker";
 /// The network the nodes find each other on, by name.
-const NETWORK: &str = "sasta-k8s";
+pub const NETWORK: &str = "sasta-k8s";
 const IMAGE: &str = "rancher/k3s:v1.37.2-k3s1";
 const MAX_NODES: u32 = 10;
 /// Annotation on the first node: the images given to `load`, so a node added later gets them too.
@@ -41,10 +41,10 @@ const VOLUMES: [(&str, &str); 5] = [
 const BOOT: &str = "mkdir -p /sys/fs/cgroup/init; \
 for p in $(cat /sys/fs/cgroup/cgroup.procs); do echo $p > /sys/fs/cgroup/init/cgroup.procs 2>/dev/null; done; \
 for c in $(cat /sys/fs/cgroup/cgroup.controllers); do echo +$c > /sys/fs/cgroup/cgroup.subtree_control; done; \
-mount --make-rshared /; ";
-/// (A LoadBalancer's EXTERNAL-IP shows the node addresses, not `localhost`: k3s refuses a loopback external address.
-/// The service answers on 127.0.0.1 all the same, through the forwarder.)
-const SERVER: &str = "exec /bin/k3s server --tls-san=127.0.0.1";
+mount --make-rshared /; mkdir -p /etc/rancher/k3s; GW=$(ip route | awk '/^default/{print $3}'); printf 'mirrors:\n  docker.io:\n    endpoint:\n      - \"http://%s:5757\"\n' \"$GW\" > /etc/rancher/k3s/registries.yaml; ";
+/// k3s's own load balancer is off: the forwarder is the load balancer, and says so on the service
+/// (`EXTERNAL-IP localhost`, as in Docker Desktop). That also saves its pods on every node.
+const SERVER: &str = "exec /bin/k3s server --tls-san=127.0.0.1 --disable=servicelb";
 /// Storage classes that cloud manifests ask for by name, all served by k3s's local-path provisioner.
 const STORAGE_CLASSES: &str = "M=/var/lib/rancher/k3s/server/manifests; mkdir -p $M; \
 for c in gp2 gp3 standard hostpath; do printf -- '---\\napiVersion: storage.k8s.io/v1\\nkind: StorageClass\\nmetadata:\\n  name: %s\\nprovisioner: rancher.io/local-path\\nvolumeBindingMode: WaitForFirstConsumer\\nreclaimPolicy: Delete\\n' $c; done > $M/sasta-storage.yaml; ";
@@ -103,6 +103,8 @@ usage:
                            (--nodes also adds or removes nodes of a running cluster)
   docker kubernetes status
   docker kubernetes load <image>...     make a local image (docker build / pull) usable in pods, on every node
+  docker kubernetes deploy [folder] [--only image,...] [--skip-build]
+                                        build and apply a project described by its skaffold.yaml
   docker kubernetes disable             stop the cluster (its data is kept)
   docker kubernetes reset               delete the cluster and all its data
   docker kubernetes kubeconfig          print the cluster's kubeconfig
@@ -121,6 +123,7 @@ pub fn run(args: &[String]) -> Res<i32> {
         Some("reset") => disable(true),
         Some("status") => status(),
         Some("load") => load(rest),
+        Some("deploy") => deploy(rest),
         Some("kubeconfig") => {
             print!("{}", cluster_config(api_port()?)?);
             Ok(0)
@@ -518,6 +521,45 @@ fn status() -> Res<i32> {
     Ok(0)
 }
 
+fn deploy(args: &[String]) -> Res<i32> {
+    let (mut folder, mut only, mut build) = (PathBuf::from("."), vec![], true);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--skip-build" => build = false,
+            "--only" => only = it.next().ok_or("--only needs image names")?.split(',').map(String::from).collect::<Vec<_>>(),
+            x if !x.starts_with('-') => folder = x.into(),
+            _ => return Err(format!("unknown option {a:?}
+{USAGE}").into()),
+        }
+    }
+    let file = folder.join("skaffold.yaml");
+    let project = kube_deploy::parse(&fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?, &folder)?;
+    if let Some(unknown) = only.iter().find(|n| !project.images.iter().any(|i| i.name == **n)) {
+        return Err(format!("{unknown} is not an image of {}", file.display()).into());
+    }
+    require_running()?;
+    let chosen: Vec<_> = project.images.iter().filter(|i| build && (only.is_empty() || only.contains(&i.name))).collect();
+    for (n, image) in chosen.iter().enumerate() {
+        println!("--- [{}/{}] building {}", n + 1, chosen.len(), image.name);
+        let (context, dockerfile) = (image.context.to_string_lossy(), image.dockerfile.to_string_lossy());
+        show(&["build", "-t", &image.name, "-f", &dockerfile, &context])?;
+    }
+    if !project.manifests.is_empty() {
+        println!("--- applying {} manifest files", project.manifests.len());
+        let mut a = vec!["apply".to_string()];
+        for m in &project.manifests {
+            a.extend(["-f".into(), m.to_string_lossy().into_owned()]);
+        }
+        let code = kubectl(&a)?;
+        if code != 0 {
+            return Ok(code);
+        }
+    }
+    println!("Deployed. Watch with `docker kubectl get pods -w`.");
+    Ok(0)
+}
+
 /// Pods run from each node's own image store, so a local image has to be copied into all of them.
 fn load(images: &[String]) -> Res<i32> {
     if images.is_empty() {
@@ -815,11 +857,12 @@ current-context: default
     #[test]
     fn add_ons_and_version_are_off_by_default_and_remembered() {
         let off = server_command(Addons::default(), false);
+        assert!(off.contains("--disable=servicelb"));
         let removed = server_command(Addons::default(), true);
         assert!(removed.contains("--disable=traefik") && !removed.contains("helm"), "{removed}");
         assert!(off.contains("--disable=traefik") && off.contains("--disable-helm-controller") && off.contains("--disable=metrics-server"));
         let on = server_command(Addons { ingress: true, metrics: true }, false);
-        assert!(!on.contains("--disable"), "{on}");
+        assert!(!on.contains("--disable=traefik") && !on.contains("--disable=metrics-server"), "{on}");
         assert!(on.contains("gp3") && on.contains("kubernetesIngressNGINX") && !off.contains("kubernetesIngressNGINX"));
         let v = args(&[INGRESS, "sasta-k8s-opt-version-v1.36.6-k3s1", "sasta-k8s-node"]);
         assert_eq!(remembered_addons(&v), Addons { ingress: true, metrics: true });

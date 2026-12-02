@@ -100,6 +100,8 @@ pub fn show(ui: &mut Ui, data: &Data, st: &mut UiState, out: &mut Vec<Cmd>) {
                 out.push(Cmd::Task(Task::new("Disable Kubernetes", &["kubernetes", "disable"])));
             }
             if theme::danger_button(ui, "Reset") {
+                // what was ticked belongs to the cluster that is about to be deleted
+                (st.nodes, st.ingress, st.metrics) = (0, None, None);
                 out.push(Cmd::Confirm("Delete the Kubernetes cluster and everything in it?".into(), Task::new("Reset Kubernetes", &["kubernetes", "reset"])));
             }
         });

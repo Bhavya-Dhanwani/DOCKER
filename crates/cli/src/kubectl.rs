@@ -80,7 +80,9 @@ fn downloaded() -> Res<PathBuf> {
     fs::create_dir_all(&dir)?;
     let part = dir.join(format!("kubectl-{}.part", std::process::id()));
     let result = (|| -> Res {
-        let ok = Command::new("curl").args(["-fSL", "--progress-bar", "-o"]).arg(&part).arg(&url).status().map_err(|e| format!("cannot run curl: {e}"))?;
+        // a progress bar only for a person looking at it (it fills a log with hundreds of lines)
+        let quiet = if std::io::IsTerminal::is_terminal(&std::io::stderr()) { "--progress-bar" } else { "-sS" };
+        let ok = Command::new("curl").args(["-fL", quiet, "-o"]).arg(&part).arg(&url).status().map_err(|e| format!("cannot run curl: {e}"))?;
         if !ok.success() {
             return Err(format!("could not download {url}").into());
         }

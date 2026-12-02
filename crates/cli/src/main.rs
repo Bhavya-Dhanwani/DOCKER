@@ -69,6 +69,29 @@ fn main() -> ExitCode {
     code
 }
 
+/// Start the containers a restart policy asks for, and the cluster's forwarder with them.
+#[cfg(target_os = "linux")]
+fn resume() -> Result<(), Box<dyn Error>> {
+    let back = commands::resume()?;
+    if back.iter().any(|n| n == "sasta-kubernetes") {
+        kube_proxy::start()?;
+    }
+    Ok(())
+}
+
+/// Is this the first command since the machine started? (The kernel's boot id differs from the one noted last time.)
+#[cfg(target_os = "linux")]
+fn booted_again() -> bool {
+    let Ok(now) = std::fs::read_to_string("/proc/sys/kernel/random/boot_id") else { return false };
+    let marker = docker_core::registry::data_dir().join("boot_id");
+    if std::fs::read_to_string(&marker).is_ok_and(|old| old == now) {
+        return false;
+    }
+    let _ = std::fs::create_dir_all(docker_core::registry::data_dir());
+    // a first run ever has nothing to resume; writing the marker is all it does
+    std::fs::write(&marker, &now).is_ok()
+}
+
 fn run(mut args: Vec<String>) -> ExitCode {
     // `docker --native ...`: use the Windows Job Object backend instead of the Linux VM
     let native = args.first().is_some_and(|a| a == "--native");
@@ -109,13 +132,18 @@ fn run(mut args: Vec<String>) -> ExitCode {
     // internal: run by Windows/macOS right after they started the VM
     #[cfg(target_os = "linux")]
     if args.first().is_some_and(|a| a == "__resume") {
-        return match commands::resume().and_then(|back| if back.iter().any(|n| n == "sasta-kubernetes") { kube_proxy::start() } else { Ok(()) }) {
+        return match resume() {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("docker: {e}");
                 ExitCode::FAILURE
             }
         };
+    }
+    // the machine started again since the last command (a reboot, or the VM): bring back what has a restart policy
+    #[cfg(target_os = "linux")]
+    if !docker_core::registry::rootless() && booted_again() {
+        let _ = resume();
     }
     // Windows without WSL2: keep working in native mode instead of failing on every command
     let fallback = if native { None } else { vm::native_reason() };

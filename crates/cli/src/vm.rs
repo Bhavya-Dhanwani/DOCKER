@@ -238,7 +238,8 @@ fn wslenv(names: impl Iterator<Item = String>, existing: Option<&str>) -> String
         "COMPUTERNAME", "USERNAME", "USERDOMAIN", "HOMEDRIVE", "HOMEPATH", "LOGONSERVER", "COMSPEC", "ALLUSERSPROFILE", "PUBLIC",
         "SESSIONNAME", "DRIVERDATA", "ONEDRIVE", "PSMODULEPATH",
     ];
-    const SKIP_PREFIX: [&str; 6] = ["XDG_", "DOCKER_", "SASTA_", "PROCESSOR_", "NUMBER_OF_", "ONEDRIVE"];
+    // RUST_DOCKER_*: the data folder of this side (the installer sets it); inside the VM it would be a Windows path read as a relative one
+    const SKIP_PREFIX: [&str; 7] = ["XDG_", "DOCKER_", "RUST_DOCKER_", "SASTA_", "PROCESSOR_", "NUMBER_OF_", "ONEDRIVE"];
     let ok = |n: &str| n.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     let mut list: Vec<String> = existing.map(|e| e.split(':').filter(|s| !s.is_empty()).map(String::from).collect()).unwrap_or_default();
     for n in names {
@@ -281,7 +282,7 @@ mod wslenv_tests {
 
     #[test]
     fn forwards_user_variables_but_not_system_ones() {
-        let names = ["ACCESS_TOKEN", "Path", "ProgramFiles(x86)", "HOME", "A1"].map(String::from);
+        let names = ["ACCESS_TOKEN", "Path", "ProgramFiles(x86)", "HOME", "A1", "RUST_DOCKER_HOME", "RUST_DOCKER_VM_HOME"].map(String::from);
         assert_eq!(wslenv(names.into_iter(), Some("X:Y")), "X:Y:ACCESS_TOKEN:A1");
     }
 }

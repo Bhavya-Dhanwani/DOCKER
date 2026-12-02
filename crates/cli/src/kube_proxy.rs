@@ -9,7 +9,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     error::Error,
     fs, io,
-    net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
+    net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -67,8 +67,8 @@ pub fn start() -> Res {
     Ok(())
 }
 
-/// host port -> the node port behind it. A LoadBalancer also answers on its own service port.
-fn wanted(services: &Value) -> BTreeMap<u16, u16> {
+/// (host port, is it UDP) -> the node port behind it. A LoadBalancer also answers on its own service port.
+fn wanted(services: &Value) -> BTreeMap<(u16, bool), u16> {
     let mut map = BTreeMap::new();
     let mut balanced = vec![];
     for s in services["items"].as_array().into_iter().flatten() {
@@ -78,12 +78,13 @@ fn wanted(services: &Value) -> BTreeMap<u16, u16> {
         }
         for p in s["spec"]["ports"].as_array().into_iter().flatten() {
             let port = |k: &str| p[k].as_u64().and_then(|n| u16::try_from(n).ok());
-            let (Some(node), "TCP") = (port("nodePort"), p["protocol"].as_str().unwrap_or("TCP")) else { continue };
-            map.insert(node, node);
+            let (Some(node), proto @ ("TCP" | "UDP")) = (port("nodePort"), p["protocol"].as_str().unwrap_or("TCP")) else { continue };
+            let udp = proto == "UDP";
+            map.insert((node, udp), node);
             if kind == "LoadBalancer"
                 && let Some(own) = port("port")
             {
-                balanced.push((own, node));
+                balanced.push(((own, udp), node));
             }
         }
     }
@@ -194,38 +195,97 @@ impl Images {
 
 struct Forward {
     port: u16,
+    udp: bool,
     node: Arc<AtomicU16>,
     stop: Arc<AtomicBool>,
     thread: thread::JoinHandle<()>,
 }
 
+type NodeIp = Arc<std::sync::Mutex<IpAddr>>;
+
+fn target(ip: &NodeIp, node: &AtomicU16) -> SocketAddr {
+    SocketAddr::new(ip.lock().map(|i| *i).unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)), node.load(Ordering::Relaxed))
+}
+
 impl Forward {
-    fn open(port: u16, node: u16, ip: Arc<std::sync::Mutex<IpAddr>>) -> io::Result<Forward> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
-        let port = listener.local_addr()?.port(); // the same unless any free port (0) was asked for
-        let (node, stop) = (Arc::new(AtomicU16::new(node)), Arc::new(AtomicBool::new(false)));
+    fn open(port: u16, udp: bool, node: u16, ip: NodeIp) -> io::Result<Forward> {
+        let node = Arc::new(AtomicU16::new(node));
+        let stop = Arc::new(AtomicBool::new(false));
         let (n, s) = (node.clone(), stop.clone());
-        let thread = thread::spawn(move || {
-            for conn in listener.incoming() {
-                if s.load(Ordering::Relaxed) {
-                    break;
+        let (port, thread) = if udp {
+            let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, port))?;
+            socket.set_read_timeout(Some(Duration::from_millis(300)))?; // to notice `stop`
+            (socket.local_addr()?.port(), thread::spawn(move || forward_udp(socket, &ip, &n, s)))
+        } else {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+            let port = listener.local_addr()?.port(); // the same unless any free port (0) was asked for
+            let thread = thread::spawn(move || {
+                for conn in listener.incoming() {
+                    if s.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let Ok(conn) = conn else {
+                        thread::sleep(Duration::from_millis(100));
+                        continue;
+                    };
+                    let to = target(&ip, &n);
+                    thread::spawn(move || pipe(conn, to));
                 }
-                let Ok(conn) = conn else {
-                    thread::sleep(Duration::from_millis(100));
-                    continue;
-                };
-                let to = SocketAddr::new(ip.lock().map(|i| *i).unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)), n.load(Ordering::Relaxed));
-                thread::spawn(move || pipe(conn, to));
-            }
-        });
-        Ok(Forward { port, node, stop, thread })
+            });
+            (port, thread)
+        };
+        Ok(Forward { port, udp, node, stop, thread })
     }
 
     /// Stop listening and free the port.
     fn close(self) {
         self.stop.store(true, Ordering::Relaxed);
-        let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port)); // wake the blocked accept
+        if !self.udp {
+            let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port)); // wake the blocked accept
+        }
         let _ = self.thread.join();
+    }
+}
+
+/// A datagram "connection" ends after this long without traffic.
+const UDP_IDLE: Duration = Duration::from_secs(60);
+
+/// Each client address gets its own socket towards the node, so replies find their way back.
+fn forward_udp(front: UdpSocket, ip: &NodeIp, node: &AtomicU16, stop: Arc<AtomicBool>) {
+    type Sessions = Arc<std::sync::Mutex<HashMap<SocketAddr, Arc<UdpSocket>>>>;
+    let sessions: Sessions = Arc::default();
+    let mut buf = vec![0u8; 65535];
+    while !stop.load(Ordering::Relaxed) {
+        let Ok((n, client)) = front.recv_from(&mut buf) else { continue }; // timeout: look at `stop` again
+        let up = {
+            let Ok(mut map) = sessions.lock() else { return };
+            match map.get(&client) {
+                Some(u) => u.clone(),
+                None => {
+                    let Ok(u) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) else { continue };
+                    let _ = u.set_read_timeout(Some(Duration::from_millis(300))); // to notice `stop`
+                    let (Ok(reply), u) = (front.try_clone(), Arc::new(u)) else { continue };
+                    map.insert(client, u.clone());
+                    let (mine, sessions, stop) = (u.clone(), sessions.clone(), stop.clone());
+                    thread::spawn(move || {
+                        let mut b = vec![0u8; 65535];
+                        let mut last = Instant::now();
+                        // this thread holds the listening socket too: it must end when the forward closes, or the port stays taken
+                        while !stop.load(Ordering::Relaxed) && last.elapsed() < UDP_IDLE {
+                            if let Ok(m) = mine.recv(&mut b) {
+                                last = Instant::now();
+                                let _ = reply.send_to(&b[..m], client);
+                            }
+                        }
+                        if let Ok(mut map) = sessions.lock() {
+                            map.remove(&client);
+                        }
+                    });
+                    u
+                }
+            }
+        };
+        let _ = up.send_to(&buf[..n], target(ip, node));
     }
 }
 
@@ -246,7 +306,7 @@ fn pipe(client: TcpStream, to: SocketAddr) {
 pub fn serve(node_name: &str, kubeconfig: impl Fn() -> Res<String>) -> Res {
     let ip = Arc::new(std::sync::Mutex::new(IpAddr::V4(Ipv4Addr::LOCALHOST)));
     let mut open: Vec<Forward> = vec![];
-    let mut busy: HashSet<u16> = HashSet::new(); // ports somebody else holds: say so once
+    let mut busy: HashSet<(u16, bool)> = HashSet::new(); // ports somebody else holds: say so once
     let mut certs = None;
     let mut images = Images::default();
     let mut missing = 0;
@@ -269,7 +329,7 @@ pub fn serve(node_name: &str, kubeconfig: impl Fn() -> Res<String>) -> Res {
                 let want = wanted(&list);
                 let mut keep = vec![];
                 for f in open.drain(..) {
-                    match want.get(&f.port) {
+                    match want.get(&(f.port, f.udp)) {
                         Some(&n) => {
                             f.node.store(n, Ordering::Relaxed);
                             keep.push(f);
@@ -279,17 +339,18 @@ pub fn serve(node_name: &str, kubeconfig: impl Fn() -> Res<String>) -> Res {
                 }
                 open = keep;
                 busy.retain(|p| want.contains_key(p));
-                for (&port, &n) in &want {
-                    if open.iter().any(|f| f.port == port) {
+                for (&(port, udp), &n) in &want {
+                    if open.iter().any(|f| f.port == port && f.udp == udp) {
                         continue;
                     }
-                    match Forward::open(port, n, ip.clone()) {
+                    let name = if udp { format!("{port}/udp") } else { port.to_string() };
+                    match Forward::open(port, udp, n, ip.clone()) {
                         Ok(f) => {
-                            busy.remove(&port);
-                            println!("127.0.0.1:{port} -> node port {n}");
+                            busy.remove(&(port, udp));
+                            println!("127.0.0.1:{name} -> node port {n}");
                             open.push(f);
                         }
-                        Err(e) if busy.insert(port) => println!("cannot forward port {port}: {e}"),
+                        Err(e) if busy.insert((port, udp)) => println!("cannot forward port {name}: {e}"),
                         Err(_) => {}
                     }
                 }
@@ -319,7 +380,34 @@ mod tests {
             { "spec": { "type": "LoadBalancer", "ports": [{ "port": 8080, "nodePort": 31000, "protocol": "TCP" }, { "port": 53, "nodePort": 31001, "protocol": "UDP" }] } },
             { "spec": { "type": "NodePort", "ports": [{ "port": 80, "nodePort": 30080 }] } },
         ]});
-        assert_eq!(wanted(&v).into_iter().collect::<Vec<_>>(), [(8080, 31000), (30080, 30080), (31000, 31000)]);
+        assert_eq!(wanted(&v).into_iter().collect::<Vec<_>>(), [((53, true), 31001), ((8080, false), 31000), ((30080, false), 30080), ((31000, false), 31000), ((31001, true), 31001)]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn datagrams_go_there_and_back_per_client() {
+        let echo = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let node = echo.local_addr().unwrap().port();
+        thread::spawn(move || {
+            let mut b = [0u8; 64];
+            while let Ok((n, from)) = echo.recv_from(&mut b) {
+                let _ = echo.send_to(&b[..n], from);
+            }
+        });
+        let f = Forward::open(0, true, node, Arc::new(std::sync::Mutex::new(IpAddr::V4(Ipv4Addr::LOCALHOST)))).unwrap();
+        for msg in [&b"one"[..], b"two"] {
+            let c = UdpSocket::bind("127.0.0.1:0").unwrap();
+            c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            for _ in 0..2 {
+                c.send_to(msg, ("127.0.0.1", f.port)).unwrap();
+                let mut b = [0u8; 64];
+                let (n, from) = c.recv_from(&mut b).unwrap();
+                assert_eq!((&b[..n], from.port()), (msg, f.port));
+            }
+        }
+        let port = f.port;
+        f.close();
+        UdpSocket::bind(("127.0.0.1", port)).unwrap_or_else(|_| panic!("port still held"));
     }
 
     #[test]
@@ -349,7 +437,7 @@ mod tests {
                 });
             }
         });
-        let f = Forward::open(0, node, Arc::new(std::sync::Mutex::new(IpAddr::V4(Ipv4Addr::LOCALHOST)))).unwrap();
+        let f = Forward::open(0, false, node, Arc::new(std::sync::Mutex::new(IpAddr::V4(Ipv4Addr::LOCALHOST)))).unwrap();
         let free = f.port;
         let mut c = TcpStream::connect(("127.0.0.1", free)).unwrap();
         c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();

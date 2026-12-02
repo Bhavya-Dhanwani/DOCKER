@@ -12,7 +12,7 @@ terminals (`run -it`, `exec -it`), `docker update`, Swarm-lite (single node), ro
 Windows and macOS forwarding into a hidden Linux VM, the `Sasta Docker` desktop GUI, and the node, postgres, redis, nginx, python and mariadb images.
 
 **Remaining:**
-- Kubernetes (k3s in privileged containers, `docker kubernetes`, 1-10 nodes): tested on Windows ARM64 with up to 5 nodes, not on a separate Linux machine, macOS or Intel; only TCP services reach localhost (WSL does not forward UDP from Windows); the app's Kubernetes buttons have not been clicked through; the restart after a real VM shutdown was only simulated
+- Kubernetes (k3s in privileged containers, `docker kubernetes`, 1-10 nodes): run only on Windows ARM64 (WSL2, and the same Linux commands inside it); Intel Linux, Intel Windows and macOS compile but were not run; UDP services do not reach Windows (WSL forwards TCP only); the Linux and macOS installers were run only inside that Linux (the macOS package step not at all)
 - macOS has never been run on a real Mac (the Lima driver is written and compiled only)
 - The GUI was clicked through on Windows (every tab, dialog and button); it has no Swarm, compose or rootless views, and has not been run on Linux or macOS
 - Rootless: `build`, user-defined networks (the containers of one network share a single network namespace, so they share ports: two cannot listen on port 80) and TCP/UDP `-p` work; no `rmi`/`prune` of layers owned by mapped uids, no `push`/`save` of rootless-built layers, limits only inside a delegated cgroup, user-defined networks need slirp4netns; the systemd `user@UID.service` delegation path untested

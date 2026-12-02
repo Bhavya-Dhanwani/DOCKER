@@ -218,17 +218,17 @@ docker kubernetes status
 docker kubernetes disable                 # stop it, keep its data (`reset` deletes everything)
 ```
 
-- **Services on localhost:** a `LoadBalancer` service answers on `127.0.0.1:<its port>` and a `NodePort` on `127.0.0.1:<node port>` within a few seconds (TCP; a port something else already uses is skipped)
+- **Services on localhost:** a `LoadBalancer` service answers on `127.0.0.1:<its port>` and a `NodePort` on `127.0.0.1:<node port>` within a few seconds (TCP and UDP; a port something else already uses is skipped). On Windows, WSL passes only TCP from the VM to Windows: UDP services answer inside the VM, on Linux and, through Lima, on macOS
 - **Your images:** when a pod waits for an image only the engine has, it is copied into the cluster, and copied again after a rebuild (restart the pods to use it). Do not use `imagePullPolicy: Always`, the default for `:latest`. `docker kubernetes load <image>` does the copy by hand
 - **Networking:** nodes share their own engine network and find each other by name; pods talk across nodes through flannel, with cluster DNS; persistent volumes use k3s's local-path storage
 - **Add-ons, off by default:** `--ingress` (Traefik on `127.0.0.1:80` and `:443`) and `--metrics` (`kubectl top`); `--no-ingress`, `--no-metrics` turn them off. To change them, `disable` first
 - **Version:** `--version v1.36.6` picks another Kubernetes release (default v1.37.2). Version and add-ons are remembered until `reset`; going back to an older release on existing data is not supported
 - **Light:** measured idle on Windows ARM64: about 0.5-0.65 GB for the first node and about 250 MB for each worker (1.7 GB for five nodes). A new single-node cluster took 157 MB of disk, each worker about 110 MB. With both add-ons one node used about 1.2 GB of RAM and 1.7 GB of disk
-- **After a restart of the PC or the VM:** the next `docker` command (or opening the app) starts the VM and brings the cluster back
+- **After a restart of the PC or the VM:** the next `docker` command (or opening the app) starts the VM, and any container with a restart policy comes back, the cluster included. A container without one stays stopped. On a Linux machine the first `docker` command after a boot does the same
 - The installers add `kubectl` (`skubectl` with the `sdocker` choice). It runs the official kubectl: one already on your PATH, otherwise a copy downloaded once from dl.k8s.io (about 55 MB, checksum checked). A kubectl that comes earlier on your PATH, such as Docker Desktop's, is used instead and works with this cluster too
 - Your kubeconfig (`~/.kube/config`, or `KUBECONFIG`) keeps its other clusters; a copy of the old file is saved as `config.sasta-backup`
 - Several nodes on one PC show how an app behaves across nodes; they do not protect against the PC failing
-- Needs the rootful engine. Tested on Windows (ARM64, WSL2) and by running the commands inside that Linux; not yet tried on a separate Linux machine, macOS or Intel PCs
+- Needs the rootful engine. Tested on Windows (ARM64, WSL2), by running the commands inside that Linux, and through the app. Compiled, but not run, for Intel Linux, Intel Windows and macOS
 
 ### 7. Other Docker tools
 

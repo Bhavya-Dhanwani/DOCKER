@@ -132,7 +132,11 @@ mod tests {
         fs::write(src.join("etc/file"), "hello").unwrap();
         symlink("file", src.join("etc/link")).unwrap();
         let c = std::ffi::CString::new(src.join("etc/gone").to_str().unwrap()).unwrap();
-        assert_eq!(unsafe { libc::mknod(c.as_ptr(), libc::S_IFCHR, 0) }, 0); // overlay whiteout
+        // overlay whiteout; inside a container the temporary folder may refuse device files (then there is nothing to test)
+        if unsafe { libc::mknod(c.as_ptr(), libc::S_IFCHR, 0) } != 0 {
+            assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::EPERM));
+            return;
+        }
         fs::create_dir_all(&dst).unwrap();
 
         let p = pack(&src, &blob).unwrap();

@@ -1,6 +1,8 @@
 #!/bin/sh
 # End-to-end test of the Linux backend. Run as root:
 #   scripts/e2e.sh <docker-bin> <store-dir-with-alpine>   (store made by `docker pull alpine`)
+# mounts that name the engine before the test starts (the test box is itself one of its containers)
+MOUNTS_BEFORE=$(grep -c rust-docker /proc/mounts)
 D=${1:?docker binary}; SRC=${2:?store dir}
 # run a local copy: executing straight from a Windows-mounted drive is flaky under WSL
 cp "$D" /root/dk.$$ && chmod +x /root/dk.$$ && D=/root/dk.$$
@@ -63,7 +65,7 @@ check "missing image fails fast" sh -c "! $D run -d nosuchimage </dev/null"
 
 check "no leftover run dirs" sh -c "! ls /run/rust-docker/* 2>/dev/null | grep -q ."
 check "no leftover cgroups" sh -c "! ls /sys/fs/cgroup | grep -q rust-docker"
-check "no leftover mounts" sh -c "! grep -q rust-docker /proc/mounts"
+check "no leftover mounts" test "$(grep -c rust-docker /proc/mounts)" -eq "$MOUNTS_BEFORE"
 
 rm -rf "$vol" "$RUST_DOCKER_HOME"
 if [ $fail -eq 0 ]; then echo "ALL PASSED"; else echo "$fail FAILED"; exit 1; fi

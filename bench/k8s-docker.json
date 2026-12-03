@@ -1,0 +1,40 @@
+﻿{
+    "engine":  "docker",
+    "date":  "2026-12-03",
+    "kubernetes":  "v1.36.1",
+    "nodes":  4,
+    "pods":  20,
+    "other_pods":  0,
+    "base_ram_mb":  0,
+    "create_s":  null,
+    "ready_s":  54.2,
+    "usable_s":  57.7,
+    "idle_ram_mb":  5475,
+    "loaded_ram_mb":  5607,
+    "deploy_ms":  [
+                      1804,
+                      1823,
+                      1791
+                  ],
+    "deploy_median_ms":  1804,
+    "remove_ms":  [
+                      4278,
+                      4308,
+                      3913
+                  ],
+    "remove_median_ms":  4278,
+    "pod_start_ms":  [
+                         648,
+                         659,
+                         625,
+                         653,
+                         644,
+                         664,
+                         666,
+                         648,
+                         643,
+                         667
+                     ],
+    "pod_start_median_ms":  653,
+    "get_pods_median_ms":  106
+}

@@ -105,6 +105,44 @@ Sasta Docker against Docker Desktop 29.9.2, measured on the same PC: Windows 11 
 
 **Where Sasta Docker is not faster:** removing many containers at once and `docker ps` (by about 35 ms), and the build is a tie. Pulls depend on the internet connection of the moment: the first run on this PC had Docker Desktop at 21.7 s and Sasta Docker (one layer at a time then) at 37.4 s, this run had them at 91.6 s and 21.7 s, so do not read a winner into the pull numbers. After a pull, build or load, the command drops the VM's file cache so idle RAM falls back; the first read of the same files afterwards comes from disk again. Docker Desktop's idle RAM also moved between runs (4,492 MB in the first one, 2,736 MB in this one). Each number is one run on one machine, so treat the exact figures as an indication, not a guarantee. The engines were measured as installed with their default settings.
 
+### Kubernetes
+
+The same PC, a 4-node cluster on each: Sasta Docker's k3s (v1.37.2) and Docker Desktop's cluster (v1.36.1), driven by the same `kubectl`, with WSL limited to 6 GB of RAM for both. `scripts/bench_k8s.ps1` repeats it.
+
+<table>
+<tr>
+<td><img src="bench/k8s-ram-idle.svg" alt="RAM, idle cluster" width="440"></td>
+<td><img src="bench/k8s-ram-loaded.svg" alt="RAM with 20 pods" width="440"></td>
+</tr>
+<tr>
+<td><img src="bench/k8s-usable.svg" alt="New pods running after a restart" width="440"></td>
+<td><img src="bench/k8s-start.svg" alt="Start one pod" width="440"></td>
+</tr>
+<tr>
+<td><img src="bench/k8s-deploy.svg" alt="Deploy 20 pods" width="440"></td>
+<td><img src="bench/k8s-remove.svg" alt="Remove 20 pods" width="440"></td>
+</tr>
+<tr>
+<td><img src="bench/k8s-get.svg" alt="kubectl get pods" width="440"></td>
+<td></td>
+</tr>
+</table>
+
+| | Docker Desktop | Sasta Docker |
+|---|---|---|
+| RAM, idle cluster | 5,475 MB | 2,183 MB |
+| RAM with 20 nginx pods | 5,607 MB | 2,434 MB |
+| After a restart: all nodes report ready | 54.2 s | 9.6 s |
+| After a restart: 20 new pods running | 57.7 s | 18.0 s |
+| Deploy 20 pods (median of 3) | 1.8 s | 1.9 s |
+| Remove 20 pods (median of 3) | 4.3 s | 4.5 s |
+| Start one pod (median of 10) | 653 ms | 653 ms |
+| `kubectl get pods -A` (median of 15) | 106 ms | 115 ms |
+
+**After a restart**, the first pods are slower than usual: 20 pods created the moment our cluster reports ready took 11 to 13 s to run in two tries, and under 2 s when created 5 s after that first batch.
+
+**How to read it:** the gains are memory and restart time. Deploying, removing and starting pods and answering `kubectl get` are close to equal, and which side is a few percent ahead changes from run to run. The restart time for Docker Desktop includes launching its app; ours is `docker kubernetes enable` from a stopped VM. The distributions differ (k3s is a leaner Kubernetes), and so do the versions. Creating our cluster the first time, downloads included, took about 1 minute in the last two runs and 7 minutes in an earlier one; Docker Desktop's cluster already existed, so creation is not compared. One run on one machine.
+
 ---
 
 ## Install
@@ -190,6 +228,30 @@ docker run --rm -p 3000:3000 myapp:1
 docker push myuser/myapp:1
 ```
 
+#### Log in to Docker Hub or another registry
+
+Public images need no login. For private images, `push`, and higher Docker Hub pull limits, log in with an **access token** (Docker Hub: account settings, **Personal access tokens**) instead of your password. With the `sdocker` choice, write `sdocker` in place of `docker`.
+
+Windows (PowerShell), the token stays hidden while you paste it:
+
+```powershell
+Read-Host "Token" -AsSecureString | ForEach-Object { [System.Net.NetworkCredential]::new('', $_).Password } | docker login -u YOUR_USERNAME --password-stdin
+```
+
+Linux and macOS (bash or zsh):
+
+```sh
+read -rs TOKEN && printf '%s\n' "$TOKEN" | docker login -u YOUR_USERNAME --password-stdin; unset TOKEN
+```
+
+```sh
+docker logout                     # forget the login
+```
+
+- **Another registry:** add its address at the end, such as `ghcr.io`, with that service's username and token. In the app: **Connect a registry** in the "Add image" window
+- **Where it is kept:** in `auth.json` inside the engine's data folder, readable by its owner only but **not encrypted**, so prefer a token you can revoke
+- **Kubernetes pods do not use this login:** for a private image, create a pull secret (`kubectl create secret docker-registry`) and name it under `imagePullSecrets`
+
 ### 4. Build for other CPUs and push
 
 A PC with an ARM64 or an Intel CPU can build images for both, as `docker buildx` does:
@@ -235,13 +297,14 @@ docker kubernetes disable                 # stop it, keep its data (`reset` dele
 - **Services on localhost:** a `LoadBalancer` service answers on `127.0.0.1:<its port>` and a `NodePort` on `127.0.0.1:<node port>` within a few seconds, TCP and UDP (a port something else already uses is skipped). WSL and Lima pass only TCP out of their VM, so on Windows and macOS a small relay (`sasta-udp-relay`, started with the cluster) carries the datagrams; it ends a minute after the cluster is gone
 - **Your images, as in Docker Desktop:** the cluster pulls images made on this engine (built, committed, imported) straight from it, so untagged images, `:latest` and `imagePullPolicy: Always` work, and a new pod gets the latest build. Names the engine only pulled from a registry come from that registry. `docker kubernetes load <image>` still copies one into the nodes by hand
 - **A project with a `skaffold.yaml`:** `docker kubernetes deploy [folder] [--only image,...]` builds its images and applies its `rawYaml` manifests, without skaffold (its hooks, file sync and port forwarding are not run)
-- **Networking:** nodes share their own engine network and find each other by name; pods talk across nodes through flannel, with cluster DNS; persistent volumes use k3s's local-path storage
+- **Networking:** nodes share their own engine network and find each other by name; pods talk across nodes through flannel, with cluster DNS; persistent volumes use k3s's local-path storage. Each node keeps its address through `disable`/`enable`, option changes and upgrades (the top of the network's subnet; `docker run --ip` works the same way for your own containers)
 - **Autoscaling and `kubectl top`:** metrics-server is on by default (`--no-metrics` turns it off), so a HorizontalPodAutoscaler works
 - **Ingress, off by default:** `--ingress` installs [ingress-nginx](https://github.com/kubernetes/ingress-nginx) 1.15.1 on `127.0.0.1:80` and `:443`, the same one used on kind and Docker Desktop, so annotations behave the same (first time: about 120 MB). Its project stopped releasing in 2026; `--ingress=traefik` uses k3s's Traefik instead, which also reads `ingressClassName: nginx` but differs on some annotations. To change add-ons, `disable` first
 - **Storage classes:** `gp2`, `gp3`, `standard` and `hostpath` exist next to k3s's `local-path`, all backed by local disk, so manifests written for AWS or Docker Desktop find their class
 - **Cloud load balancers:** a `LoadBalancer` service works; cloud annotations (AWS and others) are ignored, as on Docker Desktop, and `EXTERNAL-IP` shows the node's address while the service answers on `127.0.0.1`
 - **Version:** `--version v1.36.6` picks another Kubernetes release (default v1.37.2). Version and add-ons are remembered until `reset`; going back to an older release on existing data is not supported
 - **Light:** measured idle on Windows ARM64 (without ingress): about 0.5-0.65 GB for the first node and about 250 MB for each worker (1.7 GB for five nodes). A new single-node cluster took 157 MB of disk, each worker about 110 MB. With both add-ons one node used about 1.2 GB of RAM and 1.7 GB of disk
+- **Idle memory:** after two idle minutes the nodes hand back file cache nobody is reading; nothing stops. `docker kubernetes enable --sleep-after 10m` (off by default, `off` turns it off again) goes further: after that long without a connection or a command, the nodes are frozen and their memory moves into the kernel's compressed swap (zswap, switched on for the whole VM, or the whole machine on Linux). A connection to a published port, or a `docker kubectl`, `load`, `deploy` or `enable` command, wakes it. **A sleeping cluster does nothing:** CronJobs and background work in your pods wait. `docker exec` into a node does not wake it, and a tool that keeps a connection open keeps it awake. Measured on Windows ARM64 with 4 nodes and 20+ nginx pods: the VM went from about 2.5 GB to 1.2-2.0 GB in Task Manager asleep; `kubectl` answered a sleeping cluster in 1.6-3 s (one first `docker kubectl` took 11 s) and a `LoadBalancer` request in 0.5-2.5 s; for some seconds after waking, some nodes can show `NotReady`
 - **After a restart of the PC or the VM:** the next `docker` command (or opening the app) starts the VM, and any container with a restart policy comes back, the cluster included. A container without one stays stopped. On a Linux machine the first `docker` command after a boot does the same
 - The installers add `kubectl` (`skubectl` with the `sdocker` choice). It runs the official kubectl: one already on your PATH, otherwise a copy downloaded once from dl.k8s.io (about 55 MB, checksum checked). A kubectl that comes earlier on your PATH, such as Docker Desktop's, is used instead and works with this cluster too
 - Your kubeconfig (`~/.kube/config`, or `KUBECONFIG`) keeps its other clusters; a copy of the old file is saved as `config.sasta-backup`

@@ -2,6 +2,8 @@
 //! publishing anything by hand. A small background process beside the engine (Linux) asks the API server for the
 //! services every few seconds and forwards their TCP ports to the cluster's first node. It also copies images the
 //! engine has into the cluster when a pod waits for one, or when one given to `load` was rebuilt.
+#[cfg(target_os = "linux")]
+use crate::kube_sleep;
 use docker_core::registry;
 use docker_image::{Reference, Store};
 use serde_json::Value;
@@ -14,7 +16,7 @@ use std::{
     process::{Command, Stdio},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU16, Ordering},
+        atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -23,6 +25,15 @@ use std::{
 type Res<T = ()> = Result<T, Box<dyn Error>>;
 
 const EVERY: Duration = Duration::from_secs(3);
+
+/// Connections this process is forwarding, and when one last started, ended or carried a datagram (ms since 1970).
+static OPEN: AtomicUsize = AtomicUsize::new(0);
+static LAST: AtomicU64 = AtomicU64::new(0);
+
+fn touch() {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    LAST.store(now, Ordering::Relaxed);
+}
 
 fn dir() -> PathBuf {
     registry::data_dir().join("kubernetes")
@@ -338,12 +349,22 @@ fn forward_udp(front: UdpSocket, ip: &NodeIp, node: &AtomicU16, stop: Arc<Atomic
                 }
             }
         };
+        touch();
         let _ = up.send_to(&buf[..n], target(ip, node));
     }
 }
 
 fn pipe(client: TcpStream, to: SocketAddr) {
+    OPEN.fetch_add(1, Ordering::Relaxed);
+    touch();
+    carry(client, to);
+    OPEN.fetch_sub(1, Ordering::Relaxed);
+    touch();
+}
+
+fn carry(client: TcpStream, to: SocketAddr) {
     let Ok(server) = TcpStream::connect_timeout(&to, Duration::from_secs(5)) else { return };
+    let _ = (client.set_nodelay(true), server.set_nodelay(true)); // see docker_core's port forwarder
     let (Ok(mut c2), Ok(mut s2)) = (client.try_clone(), server.try_clone()) else { return };
     let (mut client, mut server) = (client, server);
     let up = thread::spawn(move || {
@@ -372,6 +393,8 @@ pub fn serve(node_name: &str, kubeconfig: impl Fn() -> Res<String>) -> Res {
     let mut certs = None;
     let mut images = Images::default();
     let mut missing = 0;
+    #[cfg(target_os = "linux")]
+    let mut plan = kube_sleep::Plan::new(kube_sleep::now(), kube_sleep::asleep());
     while missing < 3 {
         let node = registry::find(node_name).ok().filter(|e| e.running());
         let Some(address) = node.and_then(|e| e.ip) else {
@@ -380,6 +403,27 @@ pub fn serve(node_name: &str, kubeconfig: impl Fn() -> Res<String>) -> Res {
             continue;
         };
         missing = 0;
+        #[cfg(target_os = "linux")]
+        if let Some(id) = registry::find(node_name).ok().map(|e| e.id) {
+            let (open, changed) = docker_core::platform::published_activity(&id);
+            let last = changed.max(LAST.load(Ordering::Relaxed)).max(kube_sleep::last_command());
+            match plan.step(kube_sleep::now(), open + OPEN.load(Ordering::Relaxed), last, docker_core::platform::frozen(&id), kube_sleep::sleep_after()) {
+                kube_sleep::Do::Sleep => {
+                    println!("idle: going to sleep");
+                    kube_sleep::sleep();
+                }
+                kube_sleep::Do::Wake => {
+                    println!("waking up");
+                    kube_sleep::wake();
+                }
+                kube_sleep::Do::Trim => kube_sleep::trim(),
+                kube_sleep::Do::Nothing => {}
+            }
+            if plan.asleep.is_some() {
+                thread::sleep(Duration::from_millis(100)); // a request is waiting for us to notice it
+                continue;
+            }
+        }
         let first: IpAddr = address.parse().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
         if certs.is_none() {
             certs = kubeconfig().and_then(|c| certificates(&c)).ok();

@@ -17,6 +17,34 @@ pub fn freeze(id: &str, on: bool) -> Result<()> {
     fs::write(&p, if on { "1" } else { "0" }).map_err(|e| Error::io(format!("write {}", p.display()), e))
 }
 
+pub fn frozen(id: &str) -> bool {
+    fs::read_to_string(dir(id).join("cgroup.freeze")).is_ok_and(|s| s.trim() == "1")
+}
+
+/// Bytes of memory the container is charged for.
+pub fn memory(id: &str) -> u64 {
+    fs::read_to_string(dir(id).join("memory.current")).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0)
+}
+
+/// File cache that has not been read lately.
+pub fn idle_file_cache(id: &str) -> u64 {
+    let stat = fs::read_to_string(dir(id).join("memory.stat")).unwrap_or_default();
+    stat.lines().find_map(|l| l.strip_prefix("inactive_file ")?.parse().ok()).unwrap_or(0)
+}
+
+/// Ask the kernel to take back up to `bytes` of the container's memory: file cache only, or, with `swap`, mostly
+/// what programs hold (it goes to swap). Getting less than asked is normal.
+pub fn reclaim(id: &str, bytes: u64, swap: bool) {
+    if bytes == 0 {
+        return;
+    }
+    let file = dir(id).join("memory.reclaim");
+    let how = format!("{bytes} swappiness={}", if swap { 200 } else { 0 });
+    if fs::write(&file, how).is_err_and(|e| e.kind() == std::io::ErrorKind::InvalidInput) {
+        let _ = fs::write(&file, bytes.to_string()); // an older kernel without the swappiness word
+    }
+}
+
 /// Change the limits of a running container (`docker update`). 0 removes a limit.
 pub fn update(id: &str, mem_bytes: Option<u64>, cpu_percent: Option<u32>, procs: Option<u32>) -> Result<()> {
     let w = |file: &str, val: String| {

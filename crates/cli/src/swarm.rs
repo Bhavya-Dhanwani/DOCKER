@@ -334,6 +334,7 @@ fn proxy(client: TcpStream, backends: &Mutex<Vec<SocketAddr>>, next: &AtomicUsiz
     let start = next.fetch_add(1, Ordering::Relaxed);
     let Some(up) = (0..list.len()).find_map(|i| TcpStream::connect_timeout(&list[(start + i) % list.len()], Duration::from_secs(2)).ok()) else { return };
     let _ = client.set_nonblocking(false);
+    let _ = (client.set_nodelay(true), up.set_nodelay(true)); // see docker_core's port forwarder
     let (Ok(mut c2), Ok(mut u2)) = (client.try_clone(), up.try_clone()) else { return };
     let (mut client, mut up) = (client, up);
     let t = thread::spawn(move || {

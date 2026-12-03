@@ -86,8 +86,8 @@ pub fn new_bridge(name: &str) -> Vec<u8> {
     )
 }
 
-pub fn new_veth(host: &str, peer: &str) -> Vec<u8> {
-    let peer_info = nest(1, &[ifinfo(0, 0, 0), attr(3, &strz(peer))]); // VETH_INFO_PEER
+pub fn new_veth(host: &str, peer: &str, peer_mac: [u8; 6]) -> Vec<u8> {
+    let peer_info = nest(1, &[ifinfo(0, 0, 0), attr(3, &strz(peer)), attr(1, &peer_mac)]); // VETH_INFO_PEER
     message(
         RTM_NEWLINK,
         REQUEST | ACK | CREATE | EXCL,
@@ -338,7 +338,7 @@ mod tests {
 
     #[test]
     fn message_header_is_consistent() {
-        let m = new_veth("rdvaaaaaaaa", "rdpaaaaaaaa");
+        let m = new_veth("rdvaaaaaaaa", "rdpaaaaaaaa", [2, 66, 172, 30, 0, 2]);
         assert_eq!(u32::from_ne_bytes(m[0..4].try_into().unwrap()) as usize, m.len());
         assert_eq!(m.len() % 4, 0);
         assert_eq!(u16::from_ne_bytes(m[4..6].try_into().unwrap()), RTM_NEWLINK);

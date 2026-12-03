@@ -57,6 +57,20 @@ def svg(title, unit, dv, sv):
     return "\n".join(out)
 
 
-for name, title, unit, get in charts:
-    (root / f"{name}.svg").write_text(svg(title, unit, get(d), get(s)), encoding="utf-8")
-    print(name, get(d), get(s))
+# Kubernetes, from scripts/bench_k8s.ps1
+kd = json.loads((root / "k8s-docker.json").read_text(encoding="utf-8-sig"))
+ks = json.loads((root / "k8s-sasta.json").read_text(encoding="utf-8-sig"))
+k8s = [
+    ("k8s-ram-idle", f"RAM, idle {ks['nodes']}-node cluster", "MB", lambda r: r["idle_ram_mb"]),
+    ("k8s-ram-loaded", f"RAM with {ks['pods']} pods running", "MB", lambda r: r["loaded_ram_mb"]),
+    ("k8s-usable", "After a restart: new pods running", "s", lambda r: r["usable_s"]),
+    ("k8s-start", "Start one pod (median)", "ms", lambda r: r["pod_start_median_ms"]),
+    ("k8s-deploy", f"Deploy {ks['pods']} pods (median)", "ms", lambda r: r["deploy_median_ms"]),
+    ("k8s-remove", f"Remove {ks['pods']} pods (median)", "ms", lambda r: r["remove_median_ms"]),
+    ("k8s-get", "kubectl get pods -A (median)", "ms", lambda r: r["get_pods_median_ms"]),
+]
+
+for charts_, docker, sasta in ((charts, d, s), (k8s, kd, ks)):
+    for name, title, unit, get in charts_:
+        (root / f"{name}.svg").write_text(svg(title, unit, get(docker), get(sasta)), encoding="utf-8")
+        print(name, get(docker), get(sasta))

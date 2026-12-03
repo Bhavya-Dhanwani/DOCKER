@@ -221,6 +221,13 @@ impl Subnet {
         format!("{}/{}", self.base, self.prefix)
     }
 
+    /// A container starting again gets the address it had, if that is still free: programs that remember their own
+    /// address (a Kubernetes node restarts itself when it changes) carry on undisturbed.
+    pub fn reuse(&self, used: &HashSet<Ipv4Addr>, previous: Ipv4Addr) -> Option<Ipv4Addr> {
+        let n = u32::from(previous).wrapping_sub(u32::from(self.base));
+        (self.contains(previous) && n >= 2 && n < self.size() - 1 && !used.contains(&previous)).then_some(previous)
+    }
+
     /// The next free address *after* host index `after` (wrapping; skips network, gateway, broadcast and
     /// any .0/.255). Rotating instead of reusing the lowest free address keeps neighbours' ARP caches from
     /// pointing at a dead container's MAC when its address goes to a new one.
@@ -310,6 +317,17 @@ mod tests {
 
     fn host(ip: &str, names: &[&str]) -> Host {
         Host { ip: ip.into(), names: names.iter().map(|s| s.to_string()).collect(), hostname: None, extra: vec![] }
+    }
+
+    #[test]
+    fn a_restarted_container_keeps_its_address_if_free() {
+        let s = Subnet::parse("10.9.0.0/24").unwrap();
+        let ip = |n| Ipv4Addr::new(10, 9, 0, n);
+        assert_eq!(s.reuse(&HashSet::new(), ip(7)), Some(ip(7)));
+        assert_eq!(s.reuse(&HashSet::from([ip(7)]), ip(7)), None, "taken meanwhile");
+        for bad in [ip(0), ip(1), ip(255), Ipv4Addr::new(10, 8, 0, 7)] {
+            assert_eq!(s.reuse(&HashSet::new(), bad), None, "{bad}");
+        }
     }
 
     #[test]

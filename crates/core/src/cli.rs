@@ -415,6 +415,8 @@ pub struct Config {
     pub hostname: Option<String>,
     /// `--add-host name:ip` (`ip` may be `host-gateway`): extra lines of /etc/hosts.
     pub extra_hosts: Vec<String>,
+    /// `--ip`: the address wanted on the bridge; the run fails if it is taken.
+    pub ip: Option<std::net::Ipv4Addr>,
     pub ports: Vec<Port>,
     pub mem_bytes: Option<u64>,
     pub cpu_percent: Option<u32>,
@@ -1242,6 +1244,7 @@ fn parse_run(args: Vec<String>) -> Result<Config> {
                 }
                 cfg.labels.push(l);
             }
+            "--ip" => cfg.ip = Some(value("an IPv4 address")?.parse().map_err(|_| usage("--ip needs an IPv4 address"))?),
             "--dns" => cfg.dns.push(value("a server address")?),
             "--init" => cfg.init = true,
             "--read-only" => cfg.read_only = true,
@@ -1280,7 +1283,7 @@ fn parse_run(args: Vec<String>) -> Result<Config> {
             | "--detach-keys" | "--cidfile" | "--domainname" | "--dns-search" | "--dns-option" | "--label-file" | "--isolation" | "--runtime" => drop(value("a value")?),
             "--pids-limit" => cfg.procs = Some(value("a number")?.parse().ok().filter(|&v| v > 0).ok_or_else(|| usage("--pids-limit needs a positive number"))?),
             // accepted so existing commands keep working, but this engine cannot honour them
-            "--ipc" | "--pid" | "--uts" | "--userns" | "--cgroup-parent" | "--device" | "--gpus" | "--sysctl" | "--link" | "--ip" | "--mac-address" | "--group-add" => {
+            "--ipc" | "--pid" | "--uts" | "--userns" | "--cgroup-parent" | "--device" | "--gpus" | "--sysctl" | "--link" | "--mac-address" | "--group-add" => {
                 let v = value("a value")?;
                 eprintln!("warning: {flag} {v} is accepted but not applied by this engine");
             }
@@ -1432,6 +1435,9 @@ impl Command {
                 }
                 for h in &c.extra_hosts {
                     flag("--add-host", Some(h.clone()));
+                }
+                if let Some(ip) = c.ip {
+                    flag("--ip", Some(ip.to_string()));
                 }
                 for p in &c.ports {
                     flag("-p", Some(p.to_arg()));
@@ -1876,6 +1882,14 @@ mod tests {
         for bad in ["build .", "build -t x", "build -t x . .", "build -t x --build-arg A .", "build -t x --nope ."] {
             assert!(p(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_wanted_address_is_kept_and_passed_on() {
+        let c = run("run --ip 172.30.255.241 alpine");
+        assert_eq!(c.ip, Some(std::net::Ipv4Addr::new(172, 30, 255, 241)));
+        assert!(Command::Run(c).to_args().join(" ").contains("--ip 172.30.255.241"));
+        assert!(p("run --ip nowhere alpine").is_err());
     }
 
     #[test]

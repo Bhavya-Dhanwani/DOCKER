@@ -4,12 +4,14 @@
 //! the first one the control plane (which also runs pods), the others workers.
 //! Every step is an ordinary `docker` command run through this same binary, so Windows and macOS reach the VM the
 //! usual way; only the kubeconfig and the files given to `kubectl -f` are handled on this computer.
-use crate::{kube_deploy, kube_proxy, udp_tunnel};
+use crate::{kube_deploy, kube_proxy, kube_sleep, udp_tunnel};
+use docker_core::networks::Subnet;
 use serde_yaml::{Mapping, Value};
 use std::{
     error::Error,
     fs,
     io::Write,
+    net::Ipv4Addr,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -120,6 +122,8 @@ usage:
   docker kubernetes enable [--nodes 1-10] [--version v1.36.6] [-p [ip:]host:port]... [--api-port 6443]
                            [--image rancher/k3s:<tag>] [--ingress|--ingress=traefik|--no-ingress] [--metrics|--no-metrics]
                            (metrics-server is on by default; ingress is off)
+                           [--sleep-after 10m|off]  (off by default: an idle cluster freezes and gives its memory
+                                        back; the next request wakes it in a few seconds. Its jobs wait too)
                            (--nodes also adds or removes nodes of a running cluster)
   docker kubernetes status
   docker kubernetes load <image>...     make a local image (docker build / pull) usable in pods, on every node
@@ -137,7 +141,20 @@ pub fn run(args: &[String]) -> Res<i32> {
         return kubectl(&args[1..]);
     }
     let rest = args.get(2..).unwrap_or_default();
+    // these talk to the nodes from inside, which a sleeping cluster cannot answer
+    if matches!(args.get(1).map(String::as_str), Some("enable" | "start" | "disable" | "stop" | "reset" | "load" | "deploy" | "kubeconfig")) {
+        wake();
+    }
     match args.get(1).map(String::as_str) {
+        // internal: beside the engine
+        Some("__nap") => {
+            #[cfg(target_os = "linux")]
+            match rest.first().map(String::as_str) {
+                Some("wake") => kube_sleep::wake(),
+                _ => println!("{}", if kube_sleep::asleep() { "asleep" } else { "awake" }),
+            }
+            Ok(0)
+        }
         Some("enable" | "start") => enable(rest),
         Some("disable" | "stop") => disable(false),
         Some("reset") => disable(true),
@@ -165,6 +182,11 @@ pub fn run(args: &[String]) -> Res<i32> {
         }
         Some(other) => Err(format!("unknown command `kubernetes {other}`\n{USAGE}").into()),
     }
+}
+
+/// Thaw a sleeping cluster and note that it is in use. (An engine that knows nothing of sleep has none asleep.)
+fn wake() {
+    let _ = output(&["kubernetes", "__nap", "wake"]);
 }
 
 /// This binary again.
@@ -208,7 +230,7 @@ fn volume_name(n: u32, suffix: &str) -> String {
 }
 
 /// The number of the node a container belongs to; None for other containers.
-fn node_number(container: &str) -> Option<u32> {
+pub fn node_number(container: &str) -> Option<u32> {
     match container.strip_prefix(NAME)? {
         "" => Some(1),
         rest => rest.strip_prefix('-')?.parse().ok().filter(|n| (2..=MAX_NODES).contains(n)),
@@ -260,10 +282,12 @@ struct Options {
     image: Option<String>,
     ingress: Option<Ingress>,
     metrics: Option<bool>,
+    /// `--sleep-after`: Some(None) turns sleeping off.
+    sleep: Option<Option<u64>>,
 }
 
 fn options(args: &[String]) -> Res<Options> {
-    let mut o = Options { nodes: None, ports: vec![], api_port: None, image: None, ingress: None, metrics: None };
+    let mut o = Options { nodes: None, ports: vec![], api_port: None, image: None, ingress: None, metrics: None, sleep: None };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let (flag, inline) = match a.split_once('=') {
@@ -283,6 +307,7 @@ fn options(args: &[String]) -> Res<Options> {
             "--no-ingress" => o.ingress = Some(Ingress::Off),
             "--metrics" => o.metrics = Some(true),
             "--no-metrics" => o.metrics = Some(false),
+            "--sleep-after" => o.sleep = Some(kube_sleep::parse(&value()?)?),
             "-p" | "--publish" => o.ports.push(value()?),
             "--api-port" => o.api_port = Some(value()?.parse().map_err(|_| "--api-port needs a port number")?),
             "--image" => o.image = Some(value()?),
@@ -301,9 +326,12 @@ fn image_of(version: &str) -> String {
 }
 
 /// `docker run` for node `n`; `token` joins a worker to the control plane.
-fn run_args(n: u32, image: &str, o: &Options, server: &str, token: Option<&str>) -> Vec<String> {
+fn run_args(n: u32, image: &str, o: &Options, server: &str, token: Option<&str>, address: Option<Ipv4Addr>) -> Vec<String> {
     let name = node_name(n);
     let mut a: Vec<String> = ["run", "-d", "--name", &name, "--hostname", &name, "--network", NETWORK, "--privileged", "--restart", "always", "--tmpfs", "/run:exec", "-e", LEAN].map(String::from).into();
+    if let Some(ip) = address {
+        a.extend(["--ip".into(), ip.to_string()]);
+    }
     for (suffix, path) in VOLUMES {
         a.extend(["-v".into(), format!("{}:{path}", volume_name(n, suffix))]);
     }
@@ -319,6 +347,26 @@ fn run_args(n: u32, image: &str, o: &Options, server: &str, token: Option<&str>)
     let command = format!("{BOOT}{}", if token.is_some() { AGENT } else { server });
     a.extend(["--entrypoint", "sh", image, "-c", &command].map(String::from));
     a
+}
+
+/// Node `n` has the same address however often its container is made anew: k3s remembers addresses, and one that
+/// changed makes the server restart itself and the workers fail for a minute or more. Taken from the top of the
+/// subnet, which the engine's own rotation reaches last.
+fn node_address(subnet: Subnet, n: u32) -> Option<Ipv4Addr> {
+    (subnet.size() >= 32).then(|| subnet.addr(subnet.size() - 16 + n))
+}
+
+fn node_subnet() -> Res<Subnet> {
+    let v: Value = serde_yaml::from_str(&output(&["inspect", "--type", "network", NETWORK])?)?;
+    Ok(Subnet::parse(v[0]["IPAM"]["Config"][0]["Subnet"].as_str().ok_or("the cluster's network has no subnet")?)?)
+}
+
+/// Start a stopped node; one the engine is already bringing back (after the VM started) is fine too.
+fn resume_node(name: &str) -> Res {
+    match output(&["start", name]) {
+        Err(e) if !e.to_string().contains("already running") => Err(e),
+        _ => Ok(()),
+    }
 }
 
 fn start_node(args: &[String]) -> Res {
@@ -340,24 +388,31 @@ fn enable(args: &[String]) -> Res<i32> {
     if !output(&["network", "ls"])?.lines().any(|l| l.split_whitespace().any(|w| w == NETWORK)) {
         output(&["network", "create", NETWORK])?;
     }
+    let subnet = node_subnet()?;
     let server = before.iter().find(|n| n.n == 1);
     let image = o.image.clone().or_else(|| server.map(|s| s.image.clone())).or_else(|| remembered_image(&had)).unwrap_or_else(|| IMAGE.into());
     match server {
         Some(s) if s.running && changed => return Err("Kubernetes is already running: `docker kubernetes disable` first to change its ports, version or add-ons (the data is kept)".into()),
         Some(s) if s.running => {}
-        Some(_) if !changed => {
-            output(&["start", NAME])?;
-        }
+        Some(_) if !changed => resume_node(NAME)?,
         old => {
             if old.is_some() {
                 output(&["rm", "-f", NAME])?;
             }
             println!("Starting Kubernetes (the first time downloads about 85 MB)...");
             let command = server_command(addons, had.iter().any(|v| v == HELM));
-            start_node(&run_args(1, &image, &o, &command, None))?;
+            start_node(&run_args(1, &image, &o, &command, None, node_address(subnet, 1)))?;
         }
     }
     remember(&had, addons, &image)?;
+    if let Some(sleep) = o.sleep {
+        for old in had.iter().filter(|v| v.starts_with(kube_sleep::OPTION)) {
+            output(&["volume", "rm", old])?;
+        }
+        if let Some(seconds) = sleep {
+            output(&["volume", "create", &format!("{}{seconds}", kube_sleep::OPTION)])?;
+        }
+    }
     println!("Waiting for the cluster to be ready...");
     wait_ready()?;
     // workers that are no longer wanted leave the cluster, and take their data with them
@@ -380,22 +435,20 @@ fn enable(args: &[String]) -> Res<i32> {
         for n in 2..=want {
             match before.iter().find(|x| x.n == n) {
                 Some(w) if w.image == image && w.running => {}
-                Some(w) if w.image == image => {
-                    output(&["start", &node_name(n)])?;
-                }
+                Some(w) if w.image == image => resume_node(&node_name(n))?,
                 old => {
                     if old.is_some() {
                         output(&["rm", "-f", &node_name(n)])?;
                     }
                     println!("Adding node {}", node_name(n));
                     added.push(node_name(n));
-                    start_node(&run_args(n, &image, &o, "", Some(&token)))?;
+                    start_node(&run_args(n, &image, &o, "", Some(&token), node_address(subnet, n)))?;
                 }
             }
         }
     }
-    // a cluster coming back with its old data finds new addresses and restarts itself once, a few seconds in:
-    // only call it ready after it has stayed ready past that
+    // a cluster coming back on old data: only call it ready after it has stayed ready for a while (one made before
+    // nodes had fixed addresses restarts itself once, a few seconds in)
     let returning = server.is_none_or(|s| !s.running) && had.contains(&volume_name(1, "server"));
     wait_nodes(want, if returning { Duration::from_secs(12) } else { Duration::ZERO })?;
     if addons.ingress != Ingress::Traefik && had.iter().any(|v| v == HELM) {
@@ -561,6 +614,7 @@ fn status() -> Res<i32> {
     match nodes()?.first() {
         None => println!("Kubernetes: disabled (`docker kubernetes enable`)"),
         Some(s) if s.n != 1 || !s.running => println!("Kubernetes: stopped (`docker kubernetes enable`)"),
+        Some(_) if output(&["kubernetes", "__nap"]).is_ok_and(|s| s.trim() == "asleep") => println!("Kubernetes: asleep to save memory (the next request wakes it)"),
         Some(_) => {
             println!("Kubernetes: running, API at https://127.0.0.1:{}, context {CONTEXT}", api_port()?);
             show(&["exec", NAME, "kubectl", "get", "nodes", "-o", "wide"])?;
@@ -713,6 +767,12 @@ fn kubectl(args: &[String]) -> Res<i32> {
     }
     let (args, text) = local_files(args)?;
     require_running()?;
+    wake();
+    // a long `logs -f` runs inside the node, where no connection shows that somebody is there
+    std::thread::spawn(|| loop {
+        thread::sleep(Duration::from_secs(30));
+        wake();
+    });
     let tty = args.first().is_some_and(|a| a == "exec" || a == "attach" || a == "run" || a == "edit")
         && args.iter().take_while(|a| *a != "--").any(|a| matches!(a.as_str(), "-it" | "-ti" | "-t" | "--tty"))
         || args.first().is_some_and(|a| a == "edit");
@@ -903,8 +963,10 @@ current-context: default
         assert_eq!((o.nodes, o.image.as_deref()), (Some(3), Some("rancher/k3s:v1.36.6-k3s1")));
         assert_eq!(image_of("1.35.10"), "rancher/k3s:v1.35.10-k3s1");
         assert!(options(&args(&["--nodes", "0"])).is_err() && options(&args(&["--nodes", "11"])).is_err());
-        let server = run_args(1, IMAGE, &o, &server_command(Addons::default(), false), None);
-        let worker = run_args(2, IMAGE, &o, "", Some("t0k"));
+        let server = run_args(1, IMAGE, &o, &server_command(Addons::default(), false), None, None);
+        let worker = run_args(2, IMAGE, &o, "", Some("t0k"), node_address(docker_core::networks::DEFAULT_SUBNET, 2));
+        assert!(worker.join(" ").contains("--ip 172.30.255.242"));
+        assert_eq!(node_address(Subnet::parse("10.5.0.0/29").unwrap(), 1), None);
         let (s, w) = (server.join(" "), worker.join(" "));
         assert!(s.contains("sasta-mirror.token") && s.contains("configs:") && w.contains("sasta-mirror.token"));
         assert!(s.contains("--privileged") && s.contains("-p 127.0.0.1:6443:6443 -p 8080:80") && s.contains("sasta-k8s-server:/var/lib/rancher/k3s") && s.contains("k3s server"));

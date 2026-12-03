@@ -17,6 +17,7 @@ use std::{
     io::{self, ErrorKind},
     net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket},
     os::fd::AsRawFd,
+    path::PathBuf,
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex,
@@ -115,7 +116,7 @@ pub struct Lease {
 pub struct Presence(#[allow(dead_code)] fs::File);
 
 impl Lease {
-    pub fn acquire(network: Option<&str>) -> Result<(Lease, Presence)> {
+    pub fn acquire(network: Option<&str>, previous: Option<Ipv4Addr>) -> Result<(Lease, Presence)> {
         if let Some(n) = network
             && !networks::exists(n)
         {
@@ -136,6 +137,9 @@ impl Lease {
             .filter(|e| e.running())
             .filter_map(|e| e.ip.as_deref()?.parse().ok())
             .collect();
+        if let Some(ip) = previous.and_then(|p| subnet.reuse(&used, p)) {
+            return Ok((Lease { _lock: lock, ip, subnet }, Presence(users)));
+        }
         // continue after the last address handed out, so a just-freed address is not reused right away
         let last_name = match (subnet == DEFAULT_SUBNET, network) {
             (false, Some(n)) => format!("net.last-{n}"),
@@ -172,7 +176,7 @@ pub fn teardown_if_idle() {
 }
 
 /// Host side: create the veth pair, plug one end into the bridge, push the other into `pid`'s namespace.
-pub fn attach(pid: u32, id: &str) -> Result<()> {
+pub fn attach(pid: u32, id: &str, ip: Ipv4Addr) -> Result<()> {
     let rt = Socket::open(NETLINK_ROUTE)?;
     let (host, peer) = (format!("rdv{}", &id[..8]), format!("rdp{}", &id[..8]));
     // a restarted container: the kernel removes the previous run's pair only once its namespace is torn down, which can
@@ -180,7 +184,9 @@ pub fn attach(pid: u32, id: &str) -> Result<()> {
     if let old @ 1.. = ifindex(&host) {
         let _ = rt.request("delete the old veth", nl::del_link(old), None); // already gone is fine
     }
-    rt.request("create veth", nl::new_veth(&host, &peer), None)?;
+    // the MAC follows the address (as Docker does it), so neighbours' ARP entries stay right when a container keeps its address
+    let [a, b, c, d] = ip.octets();
+    rt.request("create veth", nl::new_veth(&host, &peer, [0x02, 0x42, a, b, c, d]), None)?;
     let (h, p, b) = (need_ifindex(&host)?, need_ifindex(&peer)?, need_ifindex(BRIDGE)?);
     rt.request("join bridge", nl::set_master(h, b), None)?;
     rt.request("veth up", nl::link_up(h), None)?;
@@ -265,7 +271,34 @@ enum Bound {
     Udp(UdpSocket, u16),
 }
 
-pub struct Listeners(Vec<Bound>);
+pub struct Listeners(Vec<Bound>, Option<Arc<Counter>>);
+
+/// How many connections the published ports are serving, kept in a file (in memory, under /run) whose time says
+/// when that last changed: a sleeping Kubernetes cluster is woken by it.
+struct Counter {
+    file: PathBuf,
+    open: Mutex<usize>,
+}
+
+impl Counter {
+    fn change(&self, by: isize) {
+        let Ok(mut open) = self.open.lock() else { return };
+        *open = open.saturating_add_signed(by);
+        let _ = fs::write(&self.file, open.to_string());
+    }
+}
+
+pub fn activity_file(id: &str) -> PathBuf {
+    etc_dir(id).join("connections")
+}
+
+/// (connections open on the container's published ports, when that last changed in ms since 1970).
+pub fn published_activity(id: &str) -> (usize, u64) {
+    let file = activity_file(id);
+    let open = fs::read_to_string(&file).ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let changed = fs::metadata(&file).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64);
+    (open, changed)
+}
 
 /// Bind every host port up front so a conflict fails the `run` before anything starts.
 pub fn bind_ports(ports: &[Port]) -> Result<Listeners> {
@@ -279,10 +312,15 @@ pub fn bind_ports(ports: &[Port]) -> Result<Listeners> {
             Bound::Tcp(TcpListener::bind(addr).map_err(|e| Error::io(ctx, e))?, p.container)
         });
     }
-    Ok(Listeners(v))
+    Ok(Listeners(v, None))
 }
 
 impl Listeners {
+    pub fn counting(mut self, file: PathBuf) -> Listeners {
+        self.1 = Some(Arc::new(Counter { file, open: Mutex::new(0) }));
+        self
+    }
+
     /// For a helper process: forward forever.
     pub fn serve_forever(self, ip: Ipv4Addr) -> ! {
         self.serve(ip);
@@ -296,9 +334,19 @@ impl Listeners {
         for b in self.0 {
             match b {
                 Bound::Tcp(listener, port) => {
+                    let counter = self.1.clone();
                     thread::spawn(move || {
                         for conn in listener.incoming().flatten() {
-                            thread::spawn(move || forward(conn, SocketAddr::from((ip, port))));
+                            let counter = counter.clone();
+                            thread::spawn(move || {
+                                if let Some(c) = &counter {
+                                    c.change(1);
+                                }
+                                forward(conn, SocketAddr::from((ip, port)));
+                                if let Some(c) = &counter {
+                                    c.change(-1);
+                                }
+                            });
                         }
                     });
                 }
@@ -312,6 +360,8 @@ impl Listeners {
 
 fn forward(client: TcpStream, to: SocketAddr) {
     let Ok(server) = TcpStream::connect_timeout(&to, Duration::from_secs(5)) else { return };
+    // without this a small write waits for the receiver's delayed acknowledgement: about 40 ms per request
+    let _ = (client.set_nodelay(true), server.set_nodelay(true));
     let (Ok(mut c2), Ok(mut s2)) = (client.try_clone(), server.try_clone()) else { return };
     let (mut c, mut s) = (client, server);
     let up = thread::spawn(move || {

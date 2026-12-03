@@ -331,7 +331,11 @@ fn run_container(cfg: &Config, mut plan: Plan) -> Result<i32> {
     let listeners = if cfg.ports.is_empty() || rl { None } else { Some(net::bind_ports(&cfg.ports)?) };
     let (lease, presence) = match mode {
         Network::Bridge if !rl => {
-            let (l, p) = net::Lease::acquire(cfg.network_name.as_deref())?;
+            let previous = cfg.ip.or_else(|| cfg.preset_id.as_deref().and_then(|id| registry::find(id).ok()).and_then(|e| e.ip?.parse().ok()));
+            let (l, p) = net::Lease::acquire(cfg.network_name.as_deref(), previous)?;
+            if let Some(wanted) = cfg.ip.filter(|w| *w != l.ip) {
+                return Err(Error::Usage(format!("address {wanted} is not free on this network")));
+            }
             (Some(l), Some(p))
         }
         _ => (None, None),
@@ -442,7 +446,7 @@ fn run_container(cfg: &Config, mut plan: Plan) -> Result<i32> {
                     if fs::File::from(nr_r).read(&mut b).unwrap_or(0) == 1 {
                         let attached = match rl_helper {
                             Some(h) => rootless::net::start(h, pid as u32, &cfg.ports, &RunDirs::etc(&id)).map(|hp| helpers.push(hp)),
-                            None => net::attach(pid as u32, &id),
+                            None => net::attach(pid as u32, &id, ip.unwrap_or(std::net::Ipv4Addr::UNSPECIFIED)),
                         };
                         if let Err(e) = attached {
                             sys::kill(pid);
@@ -469,6 +473,7 @@ fn run_container(cfg: &Config, mut plan: Plan) -> Result<i32> {
                         let _ = fs::File::from(w).write_all(&[1]); // launcher may now print the id
                     }
                     if let (Some(l), Some(ip)) = (listeners.take(), ip) {
+                        let l = l.counting(net::activity_file(&id));
                         helpers.push(sys::spawn_helper(move || l.serve_forever(ip))?);
                     }
                     if let Some(w) = stdin_wr.take() {
@@ -677,6 +682,9 @@ pub use pty::attach_sock;
 pub fn freeze(id: &str, on: bool) -> Result<()> {
     cgroup::freeze(id, on)
 }
+
+pub use cgroup::{frozen, idle_file_cache, memory, reclaim};
+pub use net::published_activity;
 
 pub fn top(id: &str) -> Result<Vec<ProcInfo>> {
     let procs = fs::read_to_string(cgroup::dir(id).join("cgroup.procs")).map_err(|e| Error::io("read cgroup.procs", e))?;

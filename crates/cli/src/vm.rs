@@ -84,7 +84,7 @@ fn ensure_up(d: &Driver) -> Res {
             keepalive.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
             #[cfg(windows)]
             std::os::windows::process::CommandExt::creation_flags(&mut keepalive, 0x0800_0000); // CREATE_NO_WINDOW
-            spawn_detached(&mut keepalive).map_err(|e| format!("cannot start wsl.exe: {e}"))?;
+            keepalive.spawn().map_err(|e| format!("cannot start wsl.exe: {e}"))?;
             resume(d);
             Ok(())
         }
@@ -126,34 +126,22 @@ pub fn start_udp_relay() {
     c.args(["kubernetes", "__udp-relay"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // CREATE_NO_WINDOW
-    let _ = spawn_detached(&mut c);
+    let _ = c.spawn();
 }
 
-/// Start a long-lived child without letting it hold on to our stdio.
-///
-/// On Windows a child inherits every inheritable handle, including the pipe a caller (`$x = docker ps`,
-/// a CI step, ...) is reading our output from. A background child that keeps that pipe open makes the
-/// caller wait for end-of-output forever, so the std handles are made non-inheritable while it starts.
-fn spawn_detached(cmd: &mut Proc) -> std::io::Result<()> {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::{
-            Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT},
-            System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE},
-        };
-        let std_handles = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|h| unsafe { GetStdHandle(h) });
-        let set = |flag| {
-            for h in std_handles {
-                unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT, flag) }; // invalid handles just fail
-            }
-        };
-        set(0);
-        let child = cmd.spawn();
-        set(HANDLE_FLAG_INHERIT); // later children (the forwarded command) need them
-        child.map(drop)
+/// Windows hands every inheritable handle to every child, including the pipe a caller (`$x = docker ps`, a CI step,
+/// ...) is reading our output from; a background child (even a grandchild) that keeps it open makes the caller wait
+/// for end-of-output forever. So our own std handles are made non-inheritable once, at startup: a child that is to
+/// use them still can, because std passes it a duplicate of its own.
+#[cfg(windows)]
+pub fn keep_stdio_private() {
+    use windows_sys::Win32::{
+        Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT},
+        System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE},
+    };
+    for h in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        unsafe { SetHandleInformation(GetStdHandle(h), HANDLE_FLAG_INHERIT, 0) }; // invalid handles just fail
     }
-    #[cfg(not(windows))]
-    cmd.spawn().map(drop)
 }
 
 fn run_ok(argv: &[&str]) -> Res {

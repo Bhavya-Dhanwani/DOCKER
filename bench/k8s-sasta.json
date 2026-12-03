@@ -1,0 +1,40 @@
+﻿{
+    "engine":  "sasta",
+    "date":  "2026-12-03",
+    "kubernetes":  "v1.37.2+k3s1",
+    "nodes":  4,
+    "pods":  20,
+    "other_pods":  0,
+    "base_ram_mb":  7,
+    "create_s":  63.1,
+    "ready_s":  9.6,
+    "usable_s":  18,
+    "idle_ram_mb":  2183,
+    "loaded_ram_mb":  2434,
+    "deploy_ms":  [
+                      2042,
+                      1854,
+                      1758
+                  ],
+    "deploy_median_ms":  1854,
+    "remove_ms":  [
+                      4533,
+                      4024,
+                      4536
+                  ],
+    "remove_median_ms":  4533,
+    "pod_start_ms":  [
+                         633,
+                         609,
+                         647,
+                         684,
+                         595,
+                         647,
+                         749,
+                         708,
+                         653,
+                         694
+                     ],
+    "pod_start_median_ms":  653,
+    "get_pods_median_ms":  115
+}

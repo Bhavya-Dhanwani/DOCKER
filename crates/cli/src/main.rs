@@ -7,6 +7,7 @@ mod extra;
 mod format;
 mod kube_deploy;
 mod kube_proxy;
+mod kube_sleep;
 mod kubectl;
 mod kubernetes;
 mod mirror;
@@ -51,6 +52,9 @@ fn main() -> ExitCode {
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
+    // background processes we start must not keep a caller's pipe open
+    #[cfg(windows)]
+    vm::keep_stdio_private();
     // installed under the name `kubectl` (or `skubectl`) too: then this is that command
     if let Some(name) = std::env::args_os().next().and_then(|a| kubectl::called_as(&a)) {
         return match kubectl::run(name, std::env::args().skip(1).collect()) {
@@ -123,7 +127,7 @@ fn run(mut args: Vec<String>) -> ExitCode {
     // the local Kubernetes cluster: runs here and calls `docker` for each step (kubeconfig and files live on this computer)
     if args.first().is_some_and(|a| a == "kubernetes" || a == "kubectl") {
         // ... except the forwarder that puts services on localhost: it runs beside the engine
-        let in_vm = !cfg!(target_os = "linux") && args.get(1).is_some_and(|a| a == "__proxy");
+        let in_vm = !cfg!(target_os = "linux") && args.get(1).is_some_and(|a| a == "__proxy" || a == "__nap");
         return match if in_vm { vm::forward_args(args) } else { kubernetes::run(&args) } {
             Ok(code) => ExitCode::from(code as u8),
             Err(e) => {

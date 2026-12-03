@@ -130,18 +130,18 @@ The same PC, a 4-node cluster on each: Sasta Docker's k3s (v1.37.2) and Docker D
 
 | | Docker Desktop | Sasta Docker |
 |---|---|---|
-| RAM, idle cluster | 5,475 MB | 2,183 MB |
-| RAM with 20 nginx pods | 5,607 MB | 2,434 MB |
-| After a restart: all nodes report ready | 54.2 s | 9.6 s |
-| After a restart: 20 new pods running | 57.7 s | 18.0 s |
-| Deploy 20 pods (median of 3) | 1.8 s | 1.9 s |
-| Remove 20 pods (median of 3) | 4.3 s | 4.5 s |
-| Start one pod (median of 10) | 653 ms | 653 ms |
-| `kubectl get pods -A` (median of 15) | 106 ms | 115 ms |
+| RAM, idle cluster | 5,473 MB | 2,194 MB |
+| RAM with 20 nginx pods | 5,596 MB | 2,461 MB |
+| After a restart: all nodes report ready | 45.8 s | 8.3 s |
+| After a restart: 20 new pods running | 47.8 s | 18.6 s |
+| Deploy 20 pods (median of 3) | 1.6 s | 1.5 s |
+| Remove 20 pods (median of 3) | 4.3 s | 3.8 s |
+| Start one pod (median of 10) | 633 ms | 609 ms |
+| `kubectl get pods -A` (median of 15) | 98 ms | 98 ms |
 
 **After a restart**, the first pods are slower than usual: 20 pods created the moment our cluster reports ready took 11 to 13 s to run in two tries, and under 2 s when created 5 s after that first batch.
 
-**How to read it:** the gains are memory and restart time. Deploying, removing and starting pods and answering `kubectl get` are close to equal, and which side is a few percent ahead changes from run to run. The restart time for Docker Desktop includes launching its app; ours is `docker kubernetes enable` from a stopped VM. The distributions differ (k3s is a leaner Kubernetes), and so do the versions. Creating our cluster the first time, downloads included, took about 1 minute in the last two runs and 7 minutes in an earlier one; Docker Desktop's cluster already existed, so creation is not compared. One run on one machine.
+**How to read it:** the gains are memory and restart time. Deploying, removing and starting pods and answering `kubectl get` are close to equal, and which side is a few percent ahead changes from run to run. The restart time for Docker Desktop includes launching its app; ours is `docker kubernetes enable` from a stopped VM. The distributions differ (k3s is a leaner Kubernetes), and so do the versions. Creating our cluster the first time, downloads included, took about 1 minute in recent runs and 7 minutes in an earlier one; Docker Desktop's cluster already existed, so creation is not compared. One run on one machine.
 
 ---
 

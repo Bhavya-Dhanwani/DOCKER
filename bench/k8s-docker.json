@@ -7,34 +7,34 @@
     "other_pods":  0,
     "base_ram_mb":  0,
     "create_s":  null,
-    "ready_s":  54.2,
-    "usable_s":  57.7,
-    "idle_ram_mb":  5475,
-    "loaded_ram_mb":  5607,
+    "ready_s":  45.8,
+    "usable_s":  47.8,
+    "idle_ram_mb":  5473,
+    "loaded_ram_mb":  5596,
     "deploy_ms":  [
-                      1804,
-                      1823,
-                      1791
+                      1687,
+                      1587,
+                      1551
                   ],
-    "deploy_median_ms":  1804,
+    "deploy_median_ms":  1587,
     "remove_ms":  [
-                      4278,
-                      4308,
-                      3913
+                      4203,
+                      4628,
+                      4285
                   ],
-    "remove_median_ms":  4278,
+    "remove_median_ms":  4285,
     "pod_start_ms":  [
-                         648,
-                         659,
-                         625,
-                         653,
-                         644,
-                         664,
-                         666,
-                         648,
-                         643,
-                         667
+                         642,
+                         620,
+                         642,
+                         618,
+                         633,
+                         622,
+                         649,
+                         598,
+                         650,
+                         609
                      ],
-    "pod_start_median_ms":  653,
-    "get_pods_median_ms":  106
+    "pod_start_median_ms":  633,
+    "get_pods_median_ms":  98
 }

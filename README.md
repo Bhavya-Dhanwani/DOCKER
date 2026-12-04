@@ -157,6 +157,8 @@ The same PC, a 4-node cluster on each: Sasta Docker's k3s (v1.37.2) and Docker D
 
 On Windows these commands download the installer without the browser, so Windows does not show its "Windows protected your PC" screen. The `.exe` is not code-signed (that costs money): if you download it in a browser and SmartScreen warns, click **More info**, then **Run anyway**.
 
+The PowerShell command also sets up the window you ran it in (PATH and the data folder), so `docker` works there right away. After the CMD command or a downloaded `.exe`, open a new terminal.
+
 ### Which command: `docker` or `sdocker`
 
 Every installer asks which command you want, and there are two choices:

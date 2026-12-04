@@ -7,7 +7,7 @@ workflows:
     max_build_duration: 60
     environment:
       vars:
-        VERSION: 0.1.0 # the release the Linux VM engine is taken from
+        VERSION: 0.1.2 # the release the Linux VM engine is taken from
     scripts:
       - name: Build and package
         script: |

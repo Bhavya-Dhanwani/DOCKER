@@ -319,6 +319,7 @@ fn forward_udp(front: UdpSocket, ip: &NodeIp, node: &AtomicU16, stop: Arc<Atomic
     type Sessions = Arc<std::sync::Mutex<HashMap<SocketAddr, Arc<UdpSocket>>>>;
     let sessions: Sessions = Arc::default();
     let mut buf = vec![0u8; 65535];
+    let mut replies: Vec<thread::JoinHandle<()>> = Vec::new();
     while !stop.load(Ordering::Relaxed) {
         let Ok((n, client)) = front.recv_from(&mut buf) else { continue }; // timeout: look at `stop` again
         let up = {
@@ -331,7 +332,8 @@ fn forward_udp(front: UdpSocket, ip: &NodeIp, node: &AtomicU16, stop: Arc<Atomic
                     let (Ok(reply), u) = (front.try_clone(), Arc::new(u)) else { continue };
                     map.insert(client, u.clone());
                     let (mine, sessions, stop) = (u.clone(), sessions.clone(), stop.clone());
-                    thread::spawn(move || {
+                    replies.retain(|t| !t.is_finished());
+                    replies.push(thread::spawn(move || {
                         let mut b = vec![0u8; 65535];
                         let mut last = Instant::now();
                         // this thread holds the listening socket too: it must end when the forward closes, or the port stays taken
@@ -344,13 +346,16 @@ fn forward_udp(front: UdpSocket, ip: &NodeIp, node: &AtomicU16, stop: Arc<Atomic
                         if let Ok(mut map) = sessions.lock() {
                             map.remove(&client);
                         }
-                    });
+                    }));
                     u
                 }
             }
         };
         touch();
         let _ = up.send_to(&buf[..n], target(ip, node));
+    }
+    for t in replies {
+        let _ = t.join(); // `close` promises the port is free, and these threads hold it
     }
 }
 

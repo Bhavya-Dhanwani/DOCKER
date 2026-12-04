@@ -42,6 +42,8 @@ check "inspect lists both members" sh -c "$D network inspect appnet | grep -q la
 check "network ls counts the running containers" sh -c "$D network ls | grep appnet | grep -q ' 2'"
 $D rm -f late >/dev/null; sleep 2
 check "after it stops, it disappears from its peers' /etc/hosts" sh -c "! $D exec srv cat /etc/hosts | grep -q late"
+check "--init on a named network starts (its PID 1 does not keep the network lock)" timeout 30 $D run -d --init --name reaper --network appnet alpine sleep 60
+timeout 30 $D rm -f reaper >/dev/null 2>&1
 
 echo "== the default bridge has no name resolution"
 check "a container on the default bridge cannot resolve srv" sh -c "! $D run alpine ping -c1 -W2 srv </dev/null"

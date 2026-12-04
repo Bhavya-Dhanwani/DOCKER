@@ -109,6 +109,14 @@ pub struct Lease {
     pub subnet: Subnet,
 }
 
+/// Unlock, not just close: a process forked meanwhile without exec (`--init`'s PID 1) shares the file, and
+/// with it the lock, which would then never be given back.
+impl Drop for Lease {
+    fn drop(&mut self) {
+        flock(&self._lock, libc::LOCK_UN);
+    }
+}
+
 /// A shared lock on `net.users`, held by every supervisor that uses the bridge for as long as it lives
 /// (the kernel drops it if the supervisor is killed). `teardown_if_idle` removes the bridge only when it can
 /// take that lock exclusively, i.e. when nobody holds one. The lock is taken in `Lease::acquire`, under

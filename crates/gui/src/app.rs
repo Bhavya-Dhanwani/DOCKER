@@ -571,7 +571,11 @@ impl eframe::App for App {
                 egui::Frame::new().fill(theme::RED.gamma_multiply(0.25)).corner_radius(6).inner_margin(10).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(RichText::new(format!("Cannot talk to the engine: {e}")).color(theme::RED));
-                    ui.label("On Windows the Linux VM must exist first: run `docker vm init` once in a terminal.");
+                    ui.label(if cfg!(target_os = "macos") {
+                        "The Linux VM must exist and be running: run `docker vm init` once in a terminal (needs `brew install lima`), or `docker vm start`."
+                    } else {
+                        "On Windows the Linux VM must exist first: run `docker vm init` once in a terminal."
+                    });
                     retry = ui.button("Retry now").clicked();
                 });
                 ui.add_space(6.0);

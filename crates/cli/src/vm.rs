@@ -91,16 +91,39 @@ fn ensure_up(d: &Driver) -> Res {
         Driver::Lima { instance } => {
             let out = Proc::new("limactl").args(["list", "--format", "{{.Status}}", instance]).output().map_err(|e| format!("limactl not found ({e}); install Lima: brew install lima"))?;
             match String::from_utf8_lossy(&out.stdout).trim() {
-                "Running" => Ok(()),
+                "Running" => ssh_ready(d, instance),
                 "" => Err(format!("the Linux VM {instance:?} does not exist yet: run `docker vm init`").into()),
                 _ => {
                     run_ok(&["limactl", "start", instance])?;
+                    ssh_ready(d, instance)?;
                     resume(d);
                     Ok(())
                 }
             }
         }
     }
+}
+
+/// Lima reaches its VM over ssh. Every `limactl shell` that finds no shared ssh connection opens its own, and
+/// the GUI starts several at once: sshd drops some of them ("kex_exchange_identification: Connection reset by
+/// peer"), as it does while the VM is still booting. So, while there is no shared connection yet, open one with a
+/// harmless `true`, retrying on ssh's own failure (exit 255); the real command then rides on it.
+fn ssh_ready(d: &Driver, instance: &str) -> Res {
+    let home = std::env::var_os("LIMA_HOME").map(PathBuf::from).unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".lima"));
+    if home.join(instance).join("ssh.sock").exists() {
+        return Ok(());
+    }
+    let mut last = String::new();
+    for i in 0..20 {
+        let out = proc(&d.run_argv("true", &[], &[])).stdin(Stdio::null()).output().map_err(|e| format!("cannot run limactl: {e}"))?;
+        if out.status.code() != Some(255) {
+            return Ok(());
+        }
+        last = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        std::thread::sleep(std::time::Duration::from_millis(250 + 100 * i));
+    }
+    Err(format!("the Linux VM {instance:?} does not answer over ssh: {last}
+Try `docker vm stop` and `docker vm start`").into())
 }
 
 /// The VM just started: bring back the containers that have a restart policy (an older engine in the VM
@@ -420,8 +443,20 @@ fn init(d: &Driver, use_existing: bool, dry: bool) -> Res {
         }
         Driver::Lima { instance } => {
             let out = Proc::new("limactl").args(["list", "-q"]).output().map_err(|e| format!("limactl not found ({e}); install Lima: brew install lima"))?;
+            // Lima's default takes up to 4 GB of RAM and starts its own containerd, which our engine does not use.
+            // More room (Kubernetes, big builds): `limactl stop rust-docker && limactl edit rust-docker --memory 4`
+            let limits = [s("--memory=1.5"), s("--cpus=2"), s("--containerd=none")];
             if !String::from_utf8_lossy(&out.stdout).lines().any(|l| l.trim() == instance) {
-                step(dry, "create the VM", &[s("limactl"), s("create"), format!("--name={instance}"), s("--tty=false"), s("template://default")], None)?;
+                let create = [s("limactl"), s("create"), format!("--name={instance}"), s("--tty=false")];
+                step(dry, "create the VM", &[&create[..], &limits, &[s("template://default")]].concat(), None)?;
+            } else {
+                // a VM made by an older version: give it the same limits (Lima edits only a stopped VM)
+                let state = Proc::new("limactl").args(["list", "--format", "{{.Status}}", instance]).output()?;
+                if String::from_utf8_lossy(&state.stdout).trim() == "Running" {
+                    println!("-> the VM is running; to apply the memory limit: docker vm stop, then docker vm init again");
+                } else {
+                    step(dry, "limit the VM's memory", &[&[s("limactl"), s("edit"), instance.clone(), s("--tty=false")][..], &limits].concat(), None)?;
+                }
             }
             step(dry, "start the VM", &[s("limactl"), s("start"), instance.clone()], None)?;
         }

@@ -1,5 +1,6 @@
 //! Desktop app for Sasta Docker: containers, images, volumes and networks.
 //! It talks to the engine only through the sibling `docker` CLI, on background threads.
+#![windows_subsystem = "windows"] // no terminal window next to the app
 mod app;
 mod catalog;
 mod catalog_dialog;

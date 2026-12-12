@@ -168,15 +168,16 @@ fn run(mut args: Vec<String>) -> ExitCode {
             }
         };
     }
-    // the machine started again since the last command (a reboot, or the VM): bring back what has a restart policy
-    #[cfg(target_os = "linux")]
-    if !docker_core::registry::rootless() && booted_again() {
-        let _ = resume();
-    }
     // Windows without WSL2: keep working in native mode instead of failing on every command
     let fallback = if native { None } else { vm::native_reason() };
     if let Some(code) = help(&args) {
         return code;
+    }
+    // the machine started again since the last command (a reboot, or the VM): bring back what has a restart policy
+    // (not for `uninstall`, which would leave the files this writes behind)
+    #[cfg(target_os = "linux")]
+    if args.first().is_none_or(|a| a != "uninstall") && !docker_core::registry::rootless() && booted_again() {
+        let _ = resume();
     }
     // commands with Docker's full set of options and `--format` (ps, images, inspect, logs, exec, info, events, ...)
     if extra::handles(&args) {

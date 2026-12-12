@@ -234,6 +234,11 @@ pub fn uninstall(args: &[String]) -> Res {
             for id in ids.split_whitespace() {
                 quiet(Proc::new(&me).args(["rm", "-f", id]));
             }
+            if ids.contains(|c: char| !c.is_whitespace()) {
+                // their supervisors write one last event after the container is gone, which would recreate the folder
+                // ponytail: a fixed wait (they need well under a second); follow their pids if that ever falls short
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            }
         }
     }
     step(70, "Stopping background helpers");

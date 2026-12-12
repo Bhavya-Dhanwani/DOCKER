@@ -24,7 +24,7 @@ pub fn show(ui: &mut Ui, data: &Data, st: &mut UiState, out: &mut Vec<Cmd>) {
     ui.horizontal(|ui| {
         ui.heading("Images");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("🧹 Prune unused").clicked() {
+            if ui.button("🗑 Prune unused").clicked() {
                 out.push(Cmd::Confirm("Delete unused image layers and build leftovers?".into(), Task::new("Prune images", &["prune"])));
             }
             if ui.add_enabled(!native, egui::Button::new("🔑 Log in…")).on_hover_text("Log in to Docker Hub or another registry").on_disabled_hover_text(crate::engine::WHY_DISABLED).clicked() {
@@ -36,7 +36,7 @@ pub fn show(ui: &mut Ui, data: &Data, st: &mut UiState, out: &mut Vec<Cmd>) {
             if ui.button("📋 Export image list").on_hover_text("Copy the catalog (tested / untested) as Markdown").clicked() {
                 out.push(Cmd::CopyNote(crate::catalog::to_markdown(), "Image catalog copied as Markdown".into()));
             }
-            if engine_button(ui, "＋ Add image", native) {
+            if engine_button(ui, "+ Add image", native) {
                 out.push(Cmd::CatalogDialog);
             }
         });

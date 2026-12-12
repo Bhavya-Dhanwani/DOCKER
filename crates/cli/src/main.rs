@@ -56,6 +56,13 @@ fn main() -> ExitCode {
     // background processes we start must not keep a caller's pipe open
     #[cfg(windows)]
     vm::keep_stdio_private();
+    // apps opened from Finder or Launchpad get a bare PATH: add where Homebrew and Lima live, for `limactl`
+    #[cfg(target_os = "macos")]
+    {
+        let path = std::env::var("PATH").unwrap_or_default();
+        // SAFETY: no other thread runs yet
+        unsafe { std::env::set_var("PATH", format!("{path}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")) };
+    }
     // installed under the name `kubectl` (or `skubectl`) too: then this is that command
     if let Some(name) = std::env::args_os().next().and_then(|a| kubectl::called_as(&a)) {
         return match kubectl::run(name, std::env::args().skip(1).collect()) {

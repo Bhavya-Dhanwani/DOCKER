@@ -58,12 +58,32 @@ pub struct App {
     logo: egui::TextureHandle,
     /// a newer release, once a check found one
     latest: Option<String>,
+    /// uninstalling: this view replaces everything else, and nothing is polled (a poll would start the VM again)
+    uninstall: Option<Uninstall>,
     /// close the window on the next frame (after uninstalling, or when the Windows installer takes over)
     close: bool,
 }
 
 const UPDATE: &str = "Update Sasta Docker";
 const UNINSTALL: &str = "Uninstall Sasta Docker";
+
+struct Uninstall {
+    stream: u64,
+    percent: u8,
+    what: String,
+    /// what went wrong, if anything
+    notes: Vec<String>,
+    /// when it ended, and whether it worked
+    ended: Option<(Instant, bool)>,
+    /// keeps the stream going
+    _cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// ` 40% Deleting the VM` of `docker uninstall` -> (40, "Deleting the VM")
+fn parse_progress(line: &str) -> Option<(u8, &str)> {
+    let (n, what) = line.trim_start().split_once("% ")?;
+    n.parse().ok().filter(|n| *n <= 100).map(|n| (n, what))
+}
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -108,6 +128,7 @@ impl App {
             version_pending: false,
             logo: cc.egui_ctx.load_texture("logo", crate::LOGO.to_color_image(), Default::default()),
             latest: None,
+            uninstall: None,
             close: false,
         };
         app.check_update(false);
@@ -312,7 +333,7 @@ impl App {
                         }
                         self.toast(Level::Ok, format!("✔ {label}"));
                         // Windows: the installer replaces this program, so it must close; elsewhere the new one runs from the next start
-                        if label == UNINSTALL || (label == UPDATE && cfg!(windows)) {
+                        if label == UPDATE && cfg!(windows) {
                             self.close = true;
                         } else if label == UPDATE {
                             self.latest = None;
@@ -324,11 +345,22 @@ impl App {
                 self.invalidate();
             }
             Event::Line(id, line) => {
+                if let Some(u) = self.uninstall.as_mut().filter(|u| u.stream == id) {
+                    match parse_progress(&line) {
+                        Some((n, what)) => (u.percent, u.what) = (n, what.to_string()),
+                        None if line.starts_with("removed ") || line.starts_with("Sasta Docker removed") => {}
+                        None => u.notes.push(worker::clean_error(&line)),
+                    }
+                }
                 if let Some(c) = self.console.as_mut().filter(|c| c.id == id) {
                     c.push(line);
                 }
             }
             Event::End(id, ok) => {
+                if let Some(u) = self.uninstall.as_mut().filter(|u| u.stream == id) {
+                    u.ended = Some((Instant::now(), ok));
+                    return;
+                }
                 let Some(c) = self.console.as_mut().filter(|c| c.id == id) else { return };
                 c.running = false;
                 c.ok = Some(ok);
@@ -360,6 +392,13 @@ impl App {
     }
 
     fn run_task(&mut self, t: Task) {
+        if t.label == UNINSTALL {
+            self.next_stream += 1;
+            let stream = self.next_stream;
+            let _cancel = self.w.stream(stream, t.steps.concat());
+            self.uninstall = Some(Uninstall { stream, percent: 0, what: "Starting".into(), notes: vec![], ended: None, _cancel });
+            return;
+        }
         self.busy.push(t.label.clone());
         let Task { label, steps } = t;
         self.w.spawn(move || {
@@ -382,7 +421,7 @@ impl App {
         self.start_console(format!("Pull {image}"), worker::args(&["pull", &image]), None, true);
         if let Some(c) = &mut self.console {
             c.lines = carry;
-            c.push(format!("── pulling {image}{} ──", if left > 0 { format!(" ({left} more queued)") } else { String::new() }));
+            c.push(format!("-- pulling {image}{} --", if left > 0 { format!(" ({left} more queued)") } else { String::new() }));
         }
     }
 
@@ -494,6 +533,40 @@ impl App {
         }
     }
 
+    fn uninstall_ui(&mut self, ctx: &egui::Context) {
+        let Some(u) = &self.uninstall else { return };
+        let mut back = false;
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(ui.available_height() * 0.3);
+                let failed = u.ended.is_some_and(|(_, ok)| !ok);
+                ui.label(RichText::new(if failed { "Uninstall stopped" } else { "Uninstalling Sasta Docker" }).size(20.0).strong());
+                ui.add_space(8.0);
+                ui.label(RichText::new(format!("{}% uninstalled", u.percent)).size(32.0).strong());
+                ui.add(egui::ProgressBar::new(f32::from(u.percent) / 100.0).desired_width(420.0).fill(if failed { theme::RED } else { theme::ACCENT }));
+                ui.label(&u.what);
+                for n in &u.notes {
+                    ui.colored_label(theme::RED, n);
+                }
+                ui.add_space(8.0);
+                match u.ended {
+                    None => drop(ui.spinner()),
+                    Some((at, ok)) => {
+                        // on macOS the app itself may already be gone: then there is nothing to go back to
+                        back = !ok && worker::cli_path().exists() && ui.button("Back").clicked();
+                        self.close = ui.button("Quit").clicked();
+                        // the Windows uninstaller waits for this window to close
+                        self.close |= ok && u.notes.is_empty() && at.elapsed() > Duration::from_secs(3);
+                    }
+                }
+            });
+        });
+        if back {
+            self.uninstall = None;
+            self.invalidate();
+        }
+    }
+
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         ui.add_space(8.0);
         // the whale only (the texture is square with empty bands above and below it)
@@ -553,7 +626,7 @@ impl App {
     fn status_bar(&self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let engine_ok = (self.data.native.is_some() || !self.data.errors.contains_key(&Kind::Containers)) && self.data.is_loaded(Kind::Containers);
-            ui.label(RichText::new("●").color(if engine_ok { theme::GREEN } else { theme::RED }));
+            ui.label(RichText::new("⏺").color(if engine_ok { theme::GREEN } else { theme::RED }));
             let df = self.data.df.clone().unwrap_or_default();
             let disk = df.image_bytes + df.volume_bytes;
             ui.label(format!(
@@ -597,6 +670,14 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         while let Ok(e) = self.rx.try_recv() {
             self.on_event(e);
+        }
+        if self.uninstall.is_some() {
+            self.uninstall_ui(ctx);
+            ctx.request_repaint_after(Duration::from_millis(200));
+            if self.close {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            return;
         }
         self.minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         self.tick();
@@ -676,8 +757,19 @@ impl eframe::App for App {
     /// macOS: the VM lives only as long as the app. It starts with the app's first command and stops here,
     /// taking every container with it (those with a restart policy come back at the next start).
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        if cfg!(target_os = "macos") && !self.close {
+        if cfg!(target_os = "macos") && !self.close && self.uninstall.is_none() {
             let _ = run_cli(&worker::args(&["vm", "stop"]));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn reads_uninstall_progress() {
+        assert_eq!(super::parse_progress("  5% Removing the app"), Some((5, "Removing the app")));
+        assert_eq!(super::parse_progress("100% Done"), Some((100, "Done")));
+        assert_eq!(super::parse_progress("warning: 5% x"), None);
+        assert_eq!(super::parse_progress("removed /x"), None);
     }
 }

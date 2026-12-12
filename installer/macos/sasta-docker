@@ -1,5 +1,0 @@
-#!/bin/sh
-# Starts the desktop app from Applications or Launchpad. Those start apps with a bare PATH, so add where
-# Homebrew and Lima live: the app's `docker` commands call `limactl`.
-export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
-exec /usr/local/bin/docker-gui

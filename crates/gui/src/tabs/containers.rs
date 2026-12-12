@@ -51,7 +51,7 @@ pub fn show(ui: &mut Ui, data: &Data, st: &mut UiState, out: &mut Vec<Cmd>) {
         ui.add_space(8.0);
         ui.add(egui::TextEdit::singleline(&mut st.filter).hint_text("🔍 Filter").desired_width(200.0));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if theme::primary_button(ui, "＋ Run container") {
+            if theme::primary_button(ui, "+ Run container") {
                 out.push(Cmd::RunDialog(String::new()));
             }
             let stopped: Vec<&Container> = data.containers.iter().filter(|c| !c.is_live()).collect();
@@ -111,7 +111,7 @@ fn row(ui: &mut Ui, c: &Container, data: &Data, out: &mut Vec<Cmd>) {
     let name = c.label().to_string();
     theme::card(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("●").color(color).size(16.0));
+            ui.label(RichText::new("⏺").color(color).size(16.0));
             ui.label(RichText::new(&name).strong().size(15.0));
             ui.label(RichText::new(&c.image).weak());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| theme::pill(ui, &status_text(c, state), color));

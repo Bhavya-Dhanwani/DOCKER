@@ -21,7 +21,7 @@ impl Default for UiState {
 }
 
 fn header(ui: &mut Ui, st: &mut UiState, label: &str, key: SortKey) {
-    let arrow = if st.sort == key { if st.desc { " ↓" } else { " ↑" } } else { "" };
+    let arrow = if st.sort == key { if st.desc { " ⬇" } else { " ⬆" } } else { "" };
     if ui.add(egui::Label::new(RichText::new(format!("{label}{arrow}")).strong()).sense(egui::Sense::click())).clicked() {
         if st.sort == key {
             st.desc = !st.desc;

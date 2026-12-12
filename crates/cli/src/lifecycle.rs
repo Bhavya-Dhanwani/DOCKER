@@ -35,13 +35,22 @@ fn tag_version(url: &str) -> Option<String> {
 }
 
 /// Is `a` a later version than `b`? (`0.1.10` > `0.1.9`)
-fn newer(a: &str, b: &str) -> bool {
+pub fn newer(a: &str, b: &str) -> bool {
     let parts = |v: &str| v.split(['.', '-']).map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
     parts(a) > parts(b)
 }
 
+/// This program's own file. `/usr/local/bin/docker` is a link into Sasta Docker.app on macOS, which `current_exe` does not follow.
+pub fn real_exe() -> std::io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    if cfg!(unix) { exe.canonicalize() } else { Ok(exe) } // on Windows that would add a \\?\ prefix
+}
+
 /// `sdocker` when installed under that name (the programs then live in a folder of their own), else `docker`.
 fn command_name() -> &'static str {
+    if cfg!(target_os = "macos") {
+        return if Path::new("/usr/local/bin/sdocker").exists() { "sdocker" } else { "docker" };
+    }
     let exe = std::env::current_exe().unwrap_or_default();
     let p = exe.to_string_lossy();
     if p.contains("/lib/sasta-docker/") || exe.parent().is_some_and(|d| d.ends_with("cmd")) { "sdocker" } else { "docker" }
@@ -110,16 +119,15 @@ pub fn upgrade(args: &[String]) -> Res {
     as_root(&format!("curl -fsSL https://raw.githubusercontent.com/{REPO}/main/install.sh | SASTA_CMD={name} sh"))?;
     if cfg!(target_os = "macos") {
         // the engine inside the VM is a copy: give it the new one too
-        let new = std::env::current_exe()?;
-        status(Proc::new(new).args(["vm", "init"]), "updating the engine in the VM")?;
+        status(Proc::new(format!("/usr/local/bin/{name}")).args(["vm", "init"]), "updating the engine in the VM")?;
     }
     println!("Updated to {latest}. Reopen the desktop app to use the new version.");
     Ok(())
 }
 
 /// What the engine keeps in a data folder the user picked (anything else in there is theirs and stays).
-const OURS: [&str; 19] = [
-    "api-meta", "bin", "boot_id", "cgroups", "containers", "events.jsonl", "kubernetes", "logs", "networks", "resume.lock", "run", "scratch", "store", "swarm", "tmp", "vm", "volumes", "auth.json", "groups.json",
+const OURS: [&str; 20] = [
+    "api-meta", "bin", "boot_id", "cgroups", "containers", "events.jsonl", "kubernetes", "logs", "networks", "resume.lock", "run", "scratch", "store", "swarm", "tmp", "vm", "volumes", "auth.json", "groups.json", "vm-engine",
 ];
 
 /// Delete a data folder: all of it when it carries our name, only our entries when the user picked it.
@@ -128,7 +136,7 @@ fn remove_data(dir: &Path) {
         return;
     }
     let name = dir.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    let result = if name == "rust-docker" || name == "sasta-docker" {
+    let result = if ["rust-docker", "sasta-docker", "dev.sasta.docker.app", "sasta docker"].contains(&name.as_str()) {
         fs::remove_dir_all(dir)
     } else {
         for e in OURS {
@@ -150,6 +158,44 @@ fn windows_uninstaller() -> Option<PathBuf> {
     exe.ancestors().skip(1).take(2).map(|d| d.join("unins000.exe")).find(|p| p.is_file())
 }
 
+/// One line per step, ` 40% what`: the desktop app draws its progress bar from these.
+fn progress(percent: u8, what: &str) {
+    println!("{percent:>3}% {what}");
+}
+
+fn quiet(c: &mut Proc) -> bool {
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
+/// Delete the Linux VM and make sure it is gone: a command still running elsewhere may start it again meanwhile.
+fn delete_vm(d: &Driver) -> Res {
+    let (list, delete): (Vec<&str>, Vec<&str>) = match d {
+        Driver::Lima { instance } => (vec!["limactl", "list", "-q"], vec!["limactl", "delete", "--force", instance]),
+        Driver::Wsl { distro } => (vec!["wsl.exe", "-l", "-q"], vec!["wsl.exe", "--unregister", distro]),
+    };
+    let exists = || {
+        let out = Proc::new(list[0]).args(&list[1..]).stdin(Stdio::null()).output().map(|o| o.stdout).unwrap_or_default();
+        docker_core::vm::parse_wsl_list(&out).iter().any(|n| n.eq_ignore_ascii_case(d.name()))
+    };
+    for _ in 0..4 {
+        if !exists() {
+            return Ok(());
+        }
+        quiet(Proc::new(delete[0]).args(&delete[1..]));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    if exists() { Err(format!("the Linux VM could not be deleted; run: {}", delete.join(" ")).into()) } else { Ok(()) }
+}
+
+/// The programs on Linux and macOS, as root, with the steps install.sh knows; `first` runs before them.
+fn remove_programs(first: &str) -> Res {
+    let script = std::env::temp_dir().join(format!("sasta-uninstall-{}.sh", std::process::id()));
+    fs::write(&script, INSTALL_SH)?;
+    let r = as_root(&format!("{first}sh {} --uninstall", quote(&script)));
+    let _ = fs::remove_file(&script);
+    r
+}
+
 /// `docker uninstall [--yes]`: the programs, the Linux VM, every image, container and volume, and our kubeconfig entry.
 pub fn uninstall(args: &[String]) -> Res {
     let yes = args.iter().any(|a| a == "--yes" || a == "-y");
@@ -163,55 +209,72 @@ pub fn uninstall(args: &[String]) -> Res {
             return Err("nothing was removed".into());
         }
     }
-    let _ = crate::kubernetes::forget_kubeconfig();
+    let step = |percent, what: &str| if !data_only { progress(percent, what) };
     let me = std::env::current_exe()?;
-    let quiet = |c: &mut Proc| c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    step(0, "Starting");
+    let windows_un = if cfg!(windows) && !data_only { Some(windows_uninstaller().ok_or("the uninstaller was not found: remove Sasta Docker in Settings -> Apps")?) } else { None };
+    if cfg!(target_os = "macos") {
+        // the only step that can be refused comes first: cancelling the password dialog leaves everything as it was
+        step(5, "Removing the app and the docker command (asks for your password)");
+        remove_programs("").map_err(|e| format!("nothing was removed: {e}"))?;
+    }
+    step(25, "Removing the Kubernetes entry");
+    let _ = crate::kubernetes::forget_kubeconfig();
+    let mut failed = vec![];
     match Driver::detect(None) {
-        Some(Driver::Lima { instance }) => {
-            if quiet(Proc::new("limactl").args(["delete", "--force", &instance])) {
-                println!("removed the Linux VM {instance:?}");
-            }
-        }
-        Some(Driver::Wsl { distro }) => {
-            if quiet(Proc::new("wsl.exe").args(["--unregister", &distro])) {
-                println!("removed the Linux VM {distro:?}");
-            }
+        Some(d) => {
+            step(30, "Deleting the Linux VM with all images, containers and volumes");
+            // a VM we cannot delete must not keep the rest from going
+            failed.extend(delete_vm(&d).err().map(|e| e.to_string()));
         }
         None => {
             // Linux: the containers run here; stop them before their files go
+            step(30, "Removing containers");
             let ids = Proc::new(&me).args(["ps", "-aq"]).stdin(Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
             for id in ids.split_whitespace() {
                 quiet(Proc::new(&me).args(["rm", "-f", id]));
             }
         }
     }
+    step(70, "Stopping background helpers");
     // the UDP relay runs from a copy in the data folder
     if cfg!(windows) {
         quiet(Proc::new("taskkill").args(["/F", "/IM", "sasta-udp-relay.exe"]));
     } else if cfg!(target_os = "macos") {
         quiet(Proc::new("pkill").args(["-f", "sasta-udp-relay"]));
     }
+    step(80, "Deleting settings and data");
     remove_data(&registry::data_dir());
-    if let Some(groups) = std::env::var_os(if cfg!(windows) { "LOCALAPPDATA" } else { "HOME" }) {
-        let base = PathBuf::from(groups);
+    if let Some(base) = std::env::var_os(if cfg!(windows) { "LOCALAPPDATA" } else { "HOME" }).map(PathBuf::from) {
         remove_data(&if cfg!(windows) { base.join("sasta-docker") } else { base.join(".local/share/sasta-docker") });
+        if cfg!(target_os = "macos") {
+            remove_data(&base.join("Library/Application Support/Sasta Docker"));
+            remove_data(&base.join(".local/share/rust-docker"));
+        }
     }
     if data_only {
         return Ok(());
     }
-    if cfg!(windows) {
-        let un = windows_uninstaller().ok_or("the uninstaller was not found: remove Sasta Docker in Settings -> Apps")?;
-        Proc::new(un).args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]).spawn()?;
-        println!("The programs are being removed.");
-        return Ok(());
+    if cfg!(target_os = "linux") {
+        step(90, "Removing the programs (asks for your password)");
+        // root's own images and containers too (the engine keeps them apart from a user's)
+        remove_programs(&format!("{} uninstall --yes --data-only; ", quote(&me)))?;
     }
-    let script = std::env::temp_dir().join(format!("sasta-uninstall-{}.sh", std::process::id()));
-    fs::write(&script, INSTALL_SH)?;
-    // Linux: root's own images and containers too (the engine keeps them apart from a user's)
-    let root_data = if cfg!(target_os = "linux") { format!("{} uninstall --yes --data-only; ", quote(&me)) } else { String::new() };
-    let r = as_root(&format!("{root_data}sh {} --uninstall", quote(&script)));
-    let _ = fs::remove_file(&script);
-    r
+    if !failed.is_empty() {
+        return Err(failed.join("; ").into());
+    }
+    if let Some(un) = windows_un {
+        step(90, "Removing the programs");
+        // it cannot delete programs that are running: it starts once this one and the app are closed
+        let script = format!("Start-Sleep 4; Start-Process -FilePath '{}' -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART'", un.to_string_lossy().replace('\'', "''"));
+        let mut c = Proc::new("powershell");
+        c.args(["-NoProfile", "-Command", &script]).current_dir(std::env::temp_dir()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // CREATE_NO_WINDOW
+        c.spawn()?;
+    }
+    step(100, "Everything is uninstalled");
+    Ok(())
 }
 
 #[cfg(test)]

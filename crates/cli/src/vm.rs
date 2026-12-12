@@ -69,8 +69,61 @@ fn has(list: &[String], name: &str) -> bool {
     list.iter().any(|n| n.eq_ignore_ascii_case(name))
 }
 
-/// Make sure the VM exists and is running (and stays running after this command ends).
+/// Make sure the VM exists, is running (and stays running after this command ends) and has this version's engine.
 fn ensure_up(d: &Driver) -> Res {
+    boot(d)?;
+    update_engine(d);
+    Ok(())
+}
+
+/// Which engine version we put into which VM: a note on this side, so a command needs no extra trip into the VM.
+fn engine_note() -> PathBuf {
+    registry::data_dir().join("vm-engine")
+}
+
+/// Is the engine in VM `name` older than `ours`, going by the note (`<vm> <version>`)? No note: an older version set it up.
+fn engine_is_old(note: &str, name: &str, ours: &str) -> bool {
+    match note.trim().rsplit_once(' ') {
+        Some((vm, v)) if vm == name => crate::lifecycle::newer(ours, v),
+        _ => true,
+    }
+}
+
+/// The engine in the VM is a copy, which installing a new version of this program leaves behind: replace an older one.
+fn update_engine(d: &Driver) {
+    let ours = env!("CARGO_PKG_VERSION");
+    // another engine path is a test's business, and a build without the Linux engine has nothing to offer
+    if std::env::var_os("RUST_DOCKER_VM_BIN").is_some() || !engine_is_old(&fs::read_to_string(engine_note()).unwrap_or_default(), d.name(), ours) {
+        return;
+    }
+    let Ok(bin) = linux_binary() else { return };
+    if let Err(e) = install_engine(d, &bin) {
+        eprintln!("warning: the engine in the VM could not be updated to {ours} ({e}); run `docker vm init`");
+    }
+}
+
+/// Copy the Linux engine into the VM: beside the old one, then renamed over it, because a running container's
+/// supervisor is this program and Linux refuses to overwrite a program that is running. The app starts several
+/// commands at once, hence a name of its own for each copy.
+fn install_engine(d: &Driver, bin: &Path) -> Res {
+    let out = proc(&d.shell_argv(&install_script())).stdin(fs::File::open(bin)?).output()?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string().into());
+    }
+    note_engine(d)
+}
+
+fn install_script() -> String {
+    let (vm_bin, new) = (Driver::vm_bin(), format!("{}.new{}", Driver::vm_bin(), std::process::id()));
+    format!("mkdir -p \"$(dirname {vm_bin})\" && cat > {new} && chmod 755 {new} && mv -f {new} {vm_bin}")
+}
+
+fn note_engine(d: &Driver) -> Res {
+    fs::create_dir_all(registry::data_dir())?;
+    Ok(fs::write(engine_note(), format!("{} {}", d.name(), env!("CARGO_PKG_VERSION")))?)
+}
+
+fn boot(d: &Driver) -> Res {
     match d {
         Driver::Wsl { distro } => {
             if has(&wsl_names(&["-l", "--running", "-q"]), distro) {
@@ -296,6 +349,20 @@ mod exec_tests {
 }
 
 #[cfg(test)]
+mod engine_tests {
+    use super::engine_is_old;
+
+    #[test]
+    fn only_an_older_engine_is_replaced() {
+        assert!(engine_is_old("", "rust-docker", "0.2.1")); // set up by a version that left no note
+        assert!(engine_is_old("rust-docker 0.2.0", "rust-docker", "0.2.1"));
+        assert!(engine_is_old("other 0.2.1", "rust-docker", "0.2.1"));
+        assert!(!engine_is_old("rust-docker 0.2.1\n", "rust-docker", "0.2.1"));
+        assert!(!engine_is_old("rust-docker 0.3.0", "rust-docker", "0.2.1")); // never back to an older one
+    }
+}
+
+#[cfg(test)]
 mod heavy_tests {
     use super::is_heavy;
 
@@ -414,10 +481,14 @@ fn linux_binary() -> Res<PathBuf> {
         "x86_64" => "x86_64",
         other => return Err(format!("unsupported CPU {other}").into()),
     };
-    let exe = std::env::current_exe()?;
+    let exe = crate::lifecycle::real_exe()?;
     let p = exe.with_file_name(format!("docker-linux-{arch}"));
+    // inside Sasta Docker.app it is a resource: Contents/MacOS/docker, Contents/Resources/docker-linux-<arch>
+    let resource = exe.with_file_name(format!("../Resources/docker-linux-{arch}"));
     if p.is_file() {
         Ok(p)
+    } else if resource.is_file() {
+        Ok(resource)
     } else {
         Err(format!("{} not found: build it with scripts\\build.ps1 (or set RUST_DOCKER_LINUX_BIN)", p.display()).into())
     }
@@ -440,7 +511,6 @@ fn step(dry: bool, what: &str, argv: &[String], stdin: Option<&Path>) -> Res {
 
 fn init(d: &Driver, use_existing: bool, dry: bool) -> Res {
     let bin = linux_binary()?;
-    let vm_bin = Driver::vm_bin();
     let s = |x: &str| x.to_string();
     let mut fresh = false;
 
@@ -490,10 +560,10 @@ fn init(d: &Driver, use_existing: bool, dry: bool) -> Res {
         }
     }
 
-    // beside it, then renamed over it: a running container's supervisor is this program, and Linux refuses to
-    // overwrite a program that is running
-    let install = format!("mkdir -p \"$(dirname {vm_bin})\" && cat > {vm_bin}.new && chmod 755 {vm_bin}.new && mv -f {vm_bin}.new {vm_bin}");
-    step(dry, "install the Linux docker engine in the VM", &d.shell_argv(&install), Some(&bin))?;
+    step(dry, "install the Linux docker engine in the VM", &d.shell_argv(&install_script()), Some(&bin))?;
+    if !dry {
+        note_engine(d)?;
+    }
     if fresh {
         // Alpine's root filesystem has no curl; `docker pull` needs it inside the VM.
         let apk = d.shell_argv("apk add --no-cache curl ca-certificates");

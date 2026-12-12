@@ -87,6 +87,28 @@ pub fn danger_button(ui: &mut Ui, text: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// A character the built-in fonts lack shows as an empty square.
+    #[test]
+    fn every_symbol_has_a_glyph() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |_| {});
+        let (mut dirs, mut missing) = (vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))], vec![]);
+        while let Some(d) = dirs.pop() {
+            for p in std::fs::read_dir(d).unwrap().map(|e| e.unwrap().path()) {
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|e| e == "rs") {
+                    for c in std::fs::read_to_string(&p).unwrap().chars().filter(|c| !c.is_ascii() && *c != '\u{fe0f}') {
+                        if !ctx.fonts(|f| f.has_glyph(&egui::FontId::default(), c)) {
+                            missing.push(format!("{c} in {}", p.file_name().unwrap().to_string_lossy()));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+
     #[test]
     fn colours_follow_state() {
         assert_eq!(state_color(State::Running, None), GREEN);

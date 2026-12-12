@@ -27,6 +27,15 @@ struct File {
 
 /// `%LOCALAPPDATA%\sasta-docker\groups.json` (or `~/.local/share/sasta-docker/groups.json`).
 pub fn default_path() -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        // beside the app's data, not inside it: that folder must not exist before the engine moves the old one there
+        let h = std::env::var_os("HOME").map(PathBuf::from)?;
+        let (new, old) = (h.join("Library/Application Support/Sasta Docker/groups.json"), h.join(".local/share/sasta-docker/groups.json"));
+        if !new.exists() && old.exists() && new.parent().is_some_and(|d| fs::create_dir_all(d).is_ok()) {
+            let _ = fs::rename(&old, &new);
+        }
+        return Some(new);
+    }
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))?;
     Some(base.join("sasta-docker").join("groups.json"))
 }

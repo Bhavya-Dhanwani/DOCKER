@@ -18,6 +18,10 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
 if [ "$1" = "--uninstall" ]; then
+  # macOS: links into our app
+  for f in /usr/local/bin/docker /usr/local/bin/docker-gui /usr/local/bin/sdocker /usr/local/bin/sdocker-gui /usr/local/bin/skubectl; do
+    case "$(readlink "$f" 2>/dev/null)" in *"/Sasta Docker.app/"*) $SUDO rm -f "$f" ;; esac
+  done
   # `docker` goes only if it is ours: with the `sdocker` choice it belongs to a real Docker
   if /usr/local/bin/docker --version 2>/dev/null | grep -q "build sasta"; then
     $SUDO rm -f /usr/local/bin/docker /usr/local/bin/docker-gui
@@ -73,28 +77,22 @@ case "$OS" in
     curl -fSL "$BASE/$FILE" -o "$TMP/$FILE"
     if [ "$NAME" = docker ]; then
       $SUDO installer -pkg "$TMP/$FILE" -target /
+      $SUDO rm -f /usr/local/bin/docker-linux-* # up to 0.2.0; now inside the app
       if [ -e /usr/local/bin/kubectl ] && [ ! -L /usr/local/bin/kubectl ]; then
         echo "Keeping the kubectl that is already in /usr/local/bin"
       else
         $SUDO ln -sf docker /usr/local/bin/kubectl
       fi
     else
-      # unpack instead of installing: the package writes /usr/local/bin/docker, which here belongs to a real Docker
+      # unpack instead of installing: the package writes /usr/local/bin/docker, which here may belong to a real Docker
       pkgutil --expand-full "$TMP/$FILE" "$TMP/pkg"
-      LIB=/usr/local/lib/sasta-docker
-      $SUDO mkdir -p "$LIB" /usr/local/bin
-      $SUDO cp "$TMP/pkg/Payload/usr/local/bin/"* "$LIB/"
-      $SUDO chmod 755 "$LIB/"*
-      # small scripts, not links: macOS would otherwise look for the other programs next to the link
-      $SUDO ln -sf docker "$LIB/skubectl"
-      # the app in Applications and Launchpad, started through the sdocker programs
-      $SUDO rm -rf "/Applications/Sasta Docker.app"
+      APP="/Applications/Sasta Docker.app"
+      $SUDO mkdir -p /usr/local/bin
+      # what versions up to 0.2.0 installed
+      $SUDO rm -rf "$APP" /usr/local/lib/sasta-docker
       $SUDO cp -R "$TMP/pkg/Payload/Applications/Sasta Docker.app" /Applications/
-      $SUDO sed -i '' "s#^exec .*#exec $LIB/docker-gui#" "/Applications/Sasta Docker.app/Contents/MacOS/sasta-docker"
-      for p in "$NAME:docker" "$NAME-gui:docker-gui" "skubectl:skubectl"; do
-        $SUDO rm -f "/usr/local/bin/${p%:*}"
-        printf '#!/bin/sh\nexec "%s/%s" "$@"\n' "$LIB" "${p#*:}" | $SUDO tee "/usr/local/bin/${p%:*}" >/dev/null
-        $SUDO chmod 755 "/usr/local/bin/${p%:*}"
+      for p in "$NAME:docker" "$NAME-gui:docker-gui" "skubectl:docker"; do
+        $SUDO ln -sf "$APP/Contents/MacOS/${p#*:}" "/usr/local/bin/${p%:*}"
       done
     fi
     echo

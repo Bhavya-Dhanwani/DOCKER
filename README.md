@@ -278,15 +278,15 @@ The Windows installer shows it as a page; the Linux and macOS script asks in the
 | **Windows** ARM64 | [SastaDocker-Setup-arm64.exe](https://github.com/Bhavya-Dhanwani/DOCKER/releases/latest/download/SastaDocker-Setup-arm64.exe) | the same |
 | **Linux** x86_64 | [sasta-docker-linux-x86_64.tar.gz](https://github.com/Bhavya-Dhanwani/DOCKER/releases/latest/download/sasta-docker-linux-x86_64.tar.gz) | unpack, then `sudo ./install.sh` puts both programs in `/usr/local/bin` and adds a menu entry |
 | **Linux** ARM64 | [sasta-docker-linux-aarch64.tar.gz](https://github.com/Bhavya-Dhanwani/DOCKER/releases/latest/download/sasta-docker-linux-aarch64.tar.gz) | the same |
-| **macOS** Apple silicon | [SastaDocker-macos-aarch64.pkg](https://github.com/Bhavya-Dhanwani/DOCKER/releases/latest/download/SastaDocker-macos-aarch64.pkg) | both programs in `/usr/local/bin` and **Sasta Docker** in Applications and Launchpad; then `docker vm init` once (installs Lima if needed) |
+| **macOS** Apple silicon | [SastaDocker-macos-aarch64.pkg](https://github.com/Bhavya-Dhanwani/DOCKER/releases/latest/download/SastaDocker-macos-aarch64.pkg) | **Sasta Docker** in Applications and Launchpad, and the `docker` command; then `docker vm init` once (installs Lima if needed) |
 | **macOS** Intel | [SastaDocker-macos-x86_64.pkg](https://github.com/Bhavya-Dhanwani/DOCKER/releases/latest/download/SastaDocker-macos-x86_64.pkg) | the same |
 
 > **The Windows installer asks for two folders:** where to install the program, and where to keep images, containers and the Linux VM disk, which can grow to many GB (default `%LOCALAPPDATA%\rust-docker`; pick another drive if C: is small). For a silent install use `/DIR=... /DATADIR=...`. Uninstalling keeps the data folder.
 
 ### Update and remove
 
-- **Update:** the app checks for a new release when it opens and shows **Update to vX** at the bottom of the sidebar (or press **Check for updates**). From a terminal: `docker upgrade` (`docker upgrade --check` only prints a newer version). Images, containers and volumes stay
-- **Remove everything:** **Uninstall everything** in the app, or `docker uninstall`. It deletes the programs, the app, the Linux VM, every image, container and volume, and the `sasta-docker` entry in your kubeconfig. In a data folder you picked yourself, only the engine's own files go. Lima and WSL2 stay installed, since other tools may use them
+- **Update:** the app checks for a new release when it opens and shows **Update to vX** at the bottom of the sidebar (or press **Check for updates**). From a terminal: `docker upgrade` (`docker upgrade --check` only prints a newer version). Images, containers and volumes stay. The engine inside the Linux VM is brought to the same version at the next command
+- **Remove everything:** **Uninstall everything** in the app, or `docker uninstall`. It deletes the programs, the app, the Linux VM, every image, container and volume, and the `sasta-docker` entry in your kubeconfig. In a data folder you picked yourself, only the engine's own files go. The app shows how far it is (`40% uninstalled`). On macOS use this rather than dragging the app to the Bin or AppCleaner: those find the app and its data, but not the Linux VM. Lima and WSL2 stay installed, since other tools may use them
 
 <details>
 <summary><b>Remove only the programs</b></summary>

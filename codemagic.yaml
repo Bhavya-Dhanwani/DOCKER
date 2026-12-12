@@ -7,7 +7,7 @@ workflows:
     max_build_duration: 60
     environment:
       vars:
-        VERSION: 0.2.0 # shown by the package and the app
+        VERSION: 0.2.1 # shown by the package and the app
     scripts:
       - name: Build and package
         script: |
@@ -25,7 +25,8 @@ workflows:
             cp target/$arch-unknown-linux-musl/release/docker $bin/docker-linux-$arch
             sh installer/macos/build-pkg.sh $arch $VERSION $bin
           done
-          # smoke test: the native binary starts
-          target/aarch64-apple-darwin/release/docker --version
+          # install it here, start the app, update an old engine, uninstall everything
+          sh scripts/smoke-macos.sh dist/SastaDocker-macos-aarch64.pkg
     artifacts:
       - dist/*.pkg
+      - dist/*.png

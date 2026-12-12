@@ -502,7 +502,7 @@ dependencies = [
 
 [[package]]
 name = "docker-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "docker-core",
  "docker-image",
@@ -518,7 +518,7 @@ dependencies = [
 
 [[package]]
 name = "docker-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "docker-image",
  "libc",
@@ -530,7 +530,7 @@ dependencies = [
 
 [[package]]
 name = "docker-gui"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "eframe",
  "embed-resource",
@@ -540,7 +540,7 @@ dependencies = [
 
 [[package]]
 name = "docker-image"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bzip2-rs",
  "flate2",

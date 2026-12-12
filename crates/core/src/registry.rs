@@ -143,6 +143,15 @@ pub fn data_dir() -> PathBuf {
             return h.join("sasta-docker");
         }
     }
+    #[cfg(target_os = "macos")]
+    if let Some(h) = env::var_os("HOME").map(PathBuf::from) {
+        // under the app's id, where uninstallers such as AppCleaner look; versions up to 0.2.0 used ~/.local/share
+        let (new, old) = (h.join("Library/Application Support/dev.sasta.docker.app"), h.join(".local/share/rust-docker"));
+        if !new.exists() && old.exists() && fs::create_dir_all(h.join("Library/Application Support")).is_ok() {
+            let _ = fs::rename(&old, &new);
+        }
+        return new;
+    }
     let base = env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .or_else(|| env::var_os("XDG_DATA_HOME").map(PathBuf::from))

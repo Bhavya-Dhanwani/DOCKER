@@ -17,7 +17,7 @@ fn create_row(ui: &mut Ui, text: &mut String, hint: &str) -> bool {
     ui.horizontal(|ui| {
         let r = ui.add(egui::TextEdit::singleline(text).hint_text(hint).desired_width(300.0));
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        go = (theme::primary_button(ui, "＋ Create") || enter) && !text.trim().is_empty();
+        go = (theme::primary_button(ui, "+ Create") || enter) && !text.trim().is_empty();
     });
     go
 }

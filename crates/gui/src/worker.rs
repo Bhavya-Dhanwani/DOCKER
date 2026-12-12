@@ -39,7 +39,11 @@ pub enum Event {
 
 /// The `docker` CLI that sits next to this executable (never whatever is first on PATH).
 pub fn cli_path() -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_default();
+    let mut exe = std::env::current_exe().unwrap_or_default();
+    if cfg!(unix) {
+        // macOS: /usr/local/bin/docker-gui is a link into Sasta Docker.app, and the `docker` beside that link may be a real Docker
+        exe = exe.canonicalize().unwrap_or(exe);
+    }
     exe.with_file_name(if cfg!(windows) { "docker.exe" } else { "docker" })
 }
 
@@ -55,8 +59,11 @@ fn hide_window(_c: &mut Command) {
     std::os::windows::process::CommandExt::creation_flags(_c, 0x0800_0000); // CREATE_NO_WINDOW
 }
 
+/// The message alone: a command line the engine does not know comes back with the whole usage text behind it.
 pub fn clean_error(stderr: &str) -> String {
-    stderr.trim().trim_start_matches("docker: ").to_string()
+    let text = stderr.trim().trim_start_matches("docker: ").replace("\r\n", "\n");
+    let end = if text.starts_with("usage:") { text.len() } else { text.find("\nusage:").unwrap_or(text.len()) };
+    text[..end].trim_end().to_string()
 }
 
 /// Run the CLI to completion: Ok(stdout) or Err(message).
@@ -224,6 +231,9 @@ mod tests {
     #[test]
     fn error_cleanup() {
         assert_eq!(clean_error("docker: no such container\n"), "no such container");
+        // what an engine older than the app answers: not its whole usage text
+        assert_eq!(clean_error("docker: unknown flag --list\r\n\r\nusage:\r\n  docker run ..."), "unknown flag --list");
+        assert_eq!(clean_error("docker: usage: docker cp A B"), "usage: docker cp A B");
     }
 
     #[test]

@@ -45,14 +45,14 @@ pub fn group_header(ui: &mut Ui, g: &Group, data: &Data, collapsed: &mut HashSet
     let is_collapsed = collapsed.contains(&g.name);
     theme::card(ui, |ui| {
         ui.horizontal(|ui| {
-            if ui.button(if is_collapsed { "▸" } else { "▾" }).clicked() {
+            if ui.button(if is_collapsed { "⏵" } else { "⏷" }).clicked() {
                 if is_collapsed {
                     collapsed.remove(&g.name);
                 } else {
                     collapsed.insert(g.name.clone());
                 }
             }
-            ui.label(RichText::new(format!("🧩 {}", g.name)).strong().size(16.0));
+            ui.label(RichText::new(format!("📦 {}", g.name)).strong().size(16.0));
             ui.label(RichText::new(format!("{} container{}   ·   RAM {}   ·   disk {}   ·   network “{}”", g.members.len(), if g.members.len() == 1 { "" } else { "s" }, fmt_bytes(tot.mem), fmt_bytes(tot.disk), g.name)).weak());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button(RichText::new("🗑 Remove group").color(theme::RED)).clicked() {

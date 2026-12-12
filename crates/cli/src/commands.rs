@@ -312,21 +312,83 @@ pub fn prune() -> Res {
     Ok(())
 }
 
-pub fn login(server: Option<&str>, user: &str, password: docker_core::cli::Password) -> Res {
+/// Ask for one line in the terminal; `hidden` switches the echo off while it is typed or pasted.
+fn ask(prompt: &str, hidden: bool) -> Result<String, Box<dyn Error>> {
+    use std::io::{IsTerminal, Write};
+    if !std::io::stdin().is_terminal() {
+        return Err("login asks for the username and password, which needs a terminal; in a script use: docker login -u <user> --password-stdin".into());
+    }
+    eprint!("{prompt}");
+    std::io::stderr().flush()?;
+    #[cfg(unix)]
+    let saved = unsafe {
+        let mut t: libc::termios = std::mem::zeroed();
+        if hidden && libc::tcgetattr(0, &mut t) == 0 {
+            let saved = t;
+            t.c_lflag &= !libc::ECHO;
+            if libc::tcsetattr(0, libc::TCSAFLUSH, &t) != 0 {
+                return Err("cannot hide the password in this terminal; use --password-stdin".into());
+            }
+            Some(saved)
+        } else {
+            None
+        }
+    };
+    // Windows without WSL2 has no images, so no registry to log in to either
+    #[cfg(not(unix))]
+    if hidden {
+        return Err("use --password-stdin here".into());
+    }
+    let mut line = String::new();
+    let read = std::io::stdin().read_line(&mut line);
+    #[cfg(unix)]
+    if let Some(t) = saved {
+        unsafe { libc::tcsetattr(0, libc::TCSANOW, &t) };
+        eprintln!(); // the Enter was not echoed either
+    }
+    read?;
+    Ok(line.trim().to_string())
+}
+
+pub fn login(server: Option<&str>, user: Option<String>, password: Option<docker_core::cli::Password>) -> Res {
     use docker_core::cli::Password;
+    let reg = docker_image::normalize_registry(server.unwrap_or(""))?;
+    let user = match user {
+        Some(u) => u,
+        None => {
+            let name = if reg == docker_image::HUB { "Docker Hub" } else { &reg };
+            println!("Log in to {name}");
+            // like Docker: Enter keeps the name of the last login
+            let before = docker_image::logins(store().root()).remove(&reg);
+            let typed = ask(&before.as_ref().map_or("Username: ".into(), |b| format!("Username ({b}): ")), false)?;
+            if typed.is_empty() { before.unwrap_or_default() } else { typed }
+        }
+    };
+    if user.is_empty() {
+        return Err("a username is required".into());
+    }
     let password = match password {
-        Password::Arg(p) => {
+        Some(Password::Arg(p)) => {
             eprintln!("WARNING: using --password on the command line is insecure; prefer --password-stdin");
             p
         }
-        Password::Stdin => {
+        Some(Password::Stdin) => {
             let mut line = String::new();
             std::io::stdin().read_line(&mut line)?;
             line.trim_end_matches(['\r', '\n']).to_string()
         }
+        None => ask("Password or access token (stays hidden): ", true)?,
     };
-    let reg = docker_image::login(store().root(), server.unwrap_or(""), user, &password)?;
+    let reg = docker_image::login(store().root(), &reg, &user, &password)?;
     println!("Login Succeeded ({reg})");
+    Ok(())
+}
+
+/// `docker login --list`
+pub fn logins() -> Res {
+    for (reg, user) in docker_image::logins(store().root()) {
+        println!("{reg}\t{user}");
+    }
     Ok(())
 }
 

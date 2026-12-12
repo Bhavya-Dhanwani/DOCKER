@@ -79,11 +79,9 @@ jobs:
       - name: package
         run: |
           # the macOS command runs Linux containers in a Lima VM; the engine for that VM is installed next to it
-          root=pkgroot/usr/local/bin
-          mkdir -p $root dist
-          cp target/release/docker target/release/docker-gui $root/
-          cp engine/docker-linux-${{ matrix.arch }} $root/
-          pkgbuild --root pkgroot --identifier dev.sasta.docker --version 0.1.0 --install-location / dist/SastaDocker-macos-${{ matrix.arch }}.pkg
+          cp engine/docker-linux-${{ matrix.arch }} target/release/
+          v="${{ github.ref_name }}"; v="${v#v}"; case "$v" in [0-9]*) ;; *) v=0.1.0 ;; esac
+          sh installer/macos/build-pkg.sh ${{ matrix.arch }} "$v" target/release
       - uses: actions/upload-artifact@v4
         with: { name: macos-${{ matrix.arch }}, path: dist/*.pkg }
 

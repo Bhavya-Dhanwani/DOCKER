@@ -69,6 +69,7 @@ pub enum Cmd {
     /// run these (ticked) images together as a group
     GroupDialog(Vec<String>),
     CatalogDialog,
+    LoginDialog,
     /// show the live output of `docker <args>` under this title
     Console(String, Vec<String>),
 }

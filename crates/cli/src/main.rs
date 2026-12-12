@@ -10,6 +10,7 @@ mod kube_proxy;
 mod kube_sleep;
 mod kubectl;
 mod kubernetes;
+mod lifecycle;
 mod mirror;
 mod swarm;
 mod udp_tunnel;
@@ -113,6 +114,19 @@ fn run(mut args: Vec<String>) -> ExitCode {
     if args.first().is_some_and(|a| a == "--rootless") {
         args.remove(0);
         docker_core::registry::set_rootless(true);
+    }
+    // install the latest release, or remove everything: this computer's programs, never forwarded into the VM
+    if let Some(verb @ ("upgrade" | "uninstall")) = args.first().map(String::as_str)
+        && !args.iter().any(|a| a == "--help" || a == "-h")
+    {
+        let r = if verb == "upgrade" { lifecycle::upgrade(&args[1..]) } else { lifecycle::uninstall(&args[1..]) };
+        return match r {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("docker: {e}");
+                ExitCode::FAILURE
+            }
+        };
     }
     // your own image list is a file on this computer: never forwarded into the VM
     if args.first().is_some_and(|a| a == "catalog") {
@@ -220,7 +234,8 @@ fn run(mut args: Vec<String>) -> ExitCode {
         Command::ContainerPrune => ok(commands::container_prune()),
         Command::Rm { force, id } => ok(commands::rm(force, &id)),
         Command::Inspect(id) => ok(commands::inspect(&id)),
-        Command::Login { server, user, password } => ok(commands::login(server.as_deref(), &user, password)),
+        Command::Login { server, user, password } => ok(commands::login(server.as_deref(), user, password)),
+        Command::Logins => ok(commands::logins()),
         Command::Logout(server) => ok(commands::logout(server.as_deref())),
         Command::Push(n) => ok(commands::push(&n)),
         Command::Tag { src, dst } => ok(commands::tag(&src, &dst)),

@@ -17,6 +17,7 @@ One small static binary. No always-running daemon.
 </p>
 
 <p>
+  <a href="#get-started-in-5-steps"><b>Get started</b></a> &nbsp;&middot;&nbsp;
   <a href="#benchmarks"><b>Benchmarks</b></a> &nbsp;&middot;&nbsp;
   <a href="#install"><b>Install</b></a> &nbsp;&middot;&nbsp;
   <a href="#how-to-use"><b>How to use</b></a> &nbsp;&middot;&nbsp;
@@ -26,7 +27,104 @@ One small static binary. No always-running daemon.
   <a href="#testing"><b>Testing</b></a>
 </p>
 
+<h3>Install with one command</h3>
+
 </div>
+
+<table>
+<tr><th>macOS &nbsp;·&nbsp; Linux</th><th>Windows (PowerShell)</th></tr>
+<tr>
+<td>
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Bhavya-Dhanwani/DOCKER/main/install.sh | sh
+```
+
+</td>
+<td>
+
+```powershell
+irm https://raw.githubusercontent.com/Bhavya-Dhanwani/DOCKER/main/install.ps1 | iex
+```
+
+</td>
+</tr>
+</table>
+
+That's it. Everything it needs is installed for you. [Step-by-step guide below](#get-started-in-5-steps)
+
+---
+
+## Get started in 5 steps
+
+> Copy one command, paste it into a terminal, press Enter. Nothing else to download or set up by hand.
+
+### Step 1 · Install
+
+Open a terminal and paste the command for your computer:
+
+| Your computer | Open this | Paste this |
+|---|---|---|
+| **macOS** | **Terminal** (Launchpad → search "Terminal") | `curl -fsSL https://raw.githubusercontent.com/Bhavya-Dhanwani/DOCKER/main/install.sh \| sh` |
+| **Linux** | your terminal | `curl -fsSL https://raw.githubusercontent.com/Bhavya-Dhanwani/DOCKER/main/install.sh \| sh` |
+| **Windows** | **PowerShell** (Start → type "PowerShell") | `irm https://raw.githubusercontent.com/Bhavya-Dhanwani/DOCKER/main/install.ps1 \| iex` |
+
+- It asks one question, **which command name you want**: press **Enter** for `docker` (or type `2` for `sdocker` if you also use the real Docker)
+- It may ask for **your password** (macOS, Linux) or **administrator rights** (Windows) to install the programs and what they need
+- It installs **everything needed for you**: the small Linux VM on macOS (with Lima) and Windows (with WSL2), and the helper tools on Linux
+- **Windows only:** if WSL2 was not on your PC yet, **restart Windows** when it says so, then open the app and press **Set up now**
+
+### Step 2 · Open the app
+
+| Your computer | Where to find it |
+|---|---|
+| **macOS** | **Applications** or **Launchpad** → **Sasta Docker** |
+| **Windows** | **Start menu** → **Sasta Docker** |
+| **Linux** | your app menu → **Sasta Docker**, or type `docker-gui` |
+
+On macOS, opening the app starts the Linux VM and **quitting the app stops it**, so nothing keeps running in the background. If the app ever says the VM is not set up, press **Set up now**.
+
+### Step 3 · Run your first container
+
+In the app: **Images** → **Add image** → tick one and pull it → **Run…** next to it. Or in a terminal:
+
+```sh
+docker run alpine echo hello                         # prints: hello
+docker run -d --name web -p 8080:80 nginx:alpine     # then open http://localhost:8080
+docker ps                                            # what is running
+docker stop web && docker rm web                     # stop and remove it
+```
+
+On Linux, put `sudo` in front, or use `docker --rootless ...`. More in [How to use](#how-to-use).
+
+### Step 4 · Update
+
+| In the app | In a terminal |
+|---|---|
+| bottom of the sidebar: **Update to vX** (shows by itself when a new version is out), or **Check for updates** | `docker upgrade` |
+
+Your images, containers and volumes are kept.
+
+### Step 5 · Remove it (everything, in one go)
+
+| In the app | In a terminal |
+|---|---|
+| bottom of the sidebar: **Uninstall everything** → **Yes, continue** | `docker uninstall` (type `yes` to confirm) |
+
+This deletes the programs, the app, the Linux VM, and every image, container and volume. It cannot be undone.
+
+<details>
+<summary><b>Something not working?</b></summary>
+
+| You see | Do this |
+|---|---|
+| `docker: command not found` right after installing | open a **new** terminal window |
+| the app says *"Cannot talk to the engine"* | press **Set up now** in the app, or run `docker vm init` |
+| Windows: *"No Linux engine (WSL2) found"* | press **Install WSL2 now** in the app, restart Windows, then **Set up now** |
+| Windows: *"Windows protected your PC"* on a downloaded `.exe` | **More info** → **Run anyway** (or use the PowerShell command above, which avoids it) |
+| macOS: *"cannot be opened because it is from an unidentified developer"* on a downloaded `.pkg` | use the Terminal command above instead, or right-click the `.pkg` → **Open** |
+
+</details>
 
 ---
 
@@ -149,15 +247,17 @@ The same PC, a 4-node cluster on each: Sasta Docker's k3s (v1.37.2) and Docker D
 
 ### One line
 
-| OS | Command |
-|---|---|
-| **Linux** and **macOS** | `curl -fsSL https://raw.githubusercontent.com/Bhavya-Dhanwani/DOCKER/main/install.sh \| sh` |
-| **Windows** (PowerShell) | `irm https://raw.githubusercontent.com/Bhavya-Dhanwani/DOCKER/main/install.ps1 \| iex` |
-| **Windows** (CMD) | `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/Bhavya-Dhanwani/DOCKER/main/install.ps1 \| iex"` |
+The commands are in [Step 1](#step-1--install) above. From **CMD** instead of PowerShell on Windows:
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/Bhavya-Dhanwani/DOCKER/main/install.ps1 | iex"
+```
 
 On Windows these commands download the installer without the browser, so Windows does not show its "Windows protected your PC" screen. The `.exe` is not code-signed (that costs money): if you download it in a browser and SmartScreen warns, click **More info**, then **Run anyway**.
 
 The PowerShell command also sets up the window you ran it in (PATH and the data folder), so `docker` works there right away. After the CMD command or a downloaded `.exe`, open a new terminal.
+
+**The one command also installs what is missing:** on macOS, [Lima](https://lima-vm.io) (with Homebrew if you have it, otherwise from Lima's own release) and the Linux VM; on Windows, WSL2 (asks for administrator rights, then a restart) and the Linux VM; on Linux, `curl`, `uidmap` and `slirp4netns` with your package manager. `docker vm init` does the same steps again if one was skipped.
 
 ### Which command: `docker` or `sdocker`
 
@@ -178,15 +278,20 @@ The Windows installer shows it as a page; the Linux and macOS script asks in the
 | **Windows** ARM64 | [SastaDocker-Setup-arm64.exe](https://github.com/Bhavya-Dhanwani/DOCKER/releases/latest/download/SastaDocker-Setup-arm64.exe) | the same |
 | **Linux** x86_64 | [sasta-docker-linux-x86_64.tar.gz](https://github.com/Bhavya-Dhanwani/DOCKER/releases/latest/download/sasta-docker-linux-x86_64.tar.gz) | unpack, then `sudo ./install.sh` puts both programs in `/usr/local/bin` and adds a menu entry |
 | **Linux** ARM64 | [sasta-docker-linux-aarch64.tar.gz](https://github.com/Bhavya-Dhanwani/DOCKER/releases/latest/download/sasta-docker-linux-aarch64.tar.gz) | the same |
-| **macOS** Apple silicon | [SastaDocker-macos-aarch64.pkg](https://github.com/Bhavya-Dhanwani/DOCKER/releases/latest/download/SastaDocker-macos-aarch64.pkg) | both programs in `/usr/local/bin`; containers run in a small VM: `brew install lima`, then `docker vm init` |
+| **macOS** Apple silicon | [SastaDocker-macos-aarch64.pkg](https://github.com/Bhavya-Dhanwani/DOCKER/releases/latest/download/SastaDocker-macos-aarch64.pkg) | both programs in `/usr/local/bin` and **Sasta Docker** in Applications and Launchpad; then `docker vm init` once (installs Lima if needed) |
 | **macOS** Intel | [SastaDocker-macos-x86_64.pkg](https://github.com/Bhavya-Dhanwani/DOCKER/releases/latest/download/SastaDocker-macos-x86_64.pkg) | the same |
 
 > **The Windows installer asks for two folders:** where to install the program, and where to keep images, containers and the Linux VM disk, which can grow to many GB (default `%LOCALAPPDATA%\rust-docker`; pick another drive if C: is small). For a silent install use `/DIR=... /DATADIR=...`. Uninstalling keeps the data folder.
 
-<details>
-<summary><b>Remove it</b></summary>
+### Update and remove
 
-Windows: Settings → Apps → Sasta Docker. Linux and macOS:
+- **Update:** the app checks for a new release when it opens and shows **Update to vX** at the bottom of the sidebar (or press **Check for updates**). From a terminal: `docker upgrade` (`docker upgrade --check` only prints a newer version). Images, containers and volumes stay
+- **Remove everything:** **Uninstall everything** in the app, or `docker uninstall`. It deletes the programs, the app, the Linux VM, every image, container and volume, and the `sasta-docker` entry in your kubeconfig. In a data folder you picked yourself, only the engine's own files go. Lima and WSL2 stay installed, since other tools may use them
+
+<details>
+<summary><b>Remove only the programs</b></summary>
+
+Windows: Settings → Apps → Sasta Docker (keeps the data folder). Linux and macOS:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Bhavya-Dhanwani/DOCKER/main/install.sh | sh -s -- --uninstall
@@ -202,8 +307,8 @@ curl -fsSL https://raw.githubusercontent.com/Bhavya-Dhanwani/DOCKER/main/install
 | OS | Do this once |
 |---|---|
 | **Linux** | nothing. Run as root (`sudo docker ...`), or as a normal user with `docker --rootless ...` |
-| **Windows** | `docker vm init` (needs WSL2; sets up a small hidden Linux VM named `rust-docker`) |
-| **macOS** | `brew install lima`, then `docker vm init` |
+| **Windows** | `docker vm init` (sets up a small hidden Linux VM named `rust-docker`; installs WSL2 first if it is missing) |
+| **macOS** | `docker vm init` (installs Lima if it is missing). The one-line installer already did it. Opening the app starts the VM and quitting it stops the VM, with every container in it (those with a restart policy come back next time); a `docker` command in a terminal starts it too |
 
 ```sh
 docker run alpine echo hello      # pulls alpine automatically, then runs it
@@ -232,25 +337,22 @@ docker push myuser/myapp:1
 
 #### Log in to Docker Hub or another registry
 
-Public images need no login. For private images, `push`, and higher Docker Hub pull limits, log in with an **access token** (Docker Hub: account settings, **Personal access tokens**) instead of your password. With the `sdocker` choice, write `sdocker` in place of `docker`.
+Public images need no login. For private images, `push`, and higher Docker Hub pull limits:
 
-Windows (PowerShell), the token stays hidden while you paste it:
-
-```powershell
-Read-Host "Token" -AsSecureString | ForEach-Object { [System.Net.NetworkCredential]::new('', $_).Password } | docker login -u YOUR_USERNAME --password-stdin
-```
-
-Linux and macOS (bash or zsh):
+| In the app | In a terminal |
+|---|---|
+| **Registry login** in the sidebar: pick the registry, type the username, paste the password or token, **Log in** | `docker login` asks for the username and password; nothing shows while you type or paste the password |
 
 ```sh
-read -rs TOKEN && printf '%s\n' "$TOKEN" | docker login -u YOUR_USERNAME --password-stdin; unset TOKEN
+docker login                      # Docker Hub
+docker login ghcr.io              # any other registry: add its address
+docker login --list               # where you are logged in
+docker logout                     # forget the login (`docker logout ghcr.io` for another registry)
 ```
 
-```sh
-docker logout                     # forget the login
-```
-
-- **Another registry:** add its address at the end, such as `ghcr.io`, with that service's username and token. In the app: **Connect a registry** in the "Add image" window
+- **Use an access token instead of your password:** on Docker Hub, account settings, **Personal access tokens**. You can revoke it at any time
+- **In scripts and CI:** `echo "$TOKEN" | docker login -u YOUR_USERNAME --password-stdin`
+- With the `sdocker` choice, write `sdocker` in place of `docker`
 - **Where it is kept:** in `auth.json` inside the engine's data folder, readable by its owner only but **not encrypted**, so prefer a token you can revoke
 - **Kubernetes pods do not use this login:** for a private image, create a pull secret (`kubectl create secret docker-registry`) and name it under `imagePullSecrets`
 
@@ -413,7 +515,7 @@ Without WSL2 the app runs in native mode and uses no VM memory at all.
 
 - **Any other image:** search Docker Hub from the same window, or run `docker search <term>`
 - **Your own list:** press "Save to my list" in the window, or run `docker catalog add ghcr.io/org/app:1 "my app"` (`docker catalog` lists them, `docker catalog rm <image>` removes one)
-- **Private registries:** use "Connect a registry" in the window, or `docker login <server>`
+- **Private registries:** **Registry login** in the sidebar, or `docker login <server>`
 
 **Languages checked** (compile and run a program in each): Python, Node.js, Bun, Deno, Go, Rust, Java, PHP, Ruby, Perl, C, C++, Lua, Elixir, .NET, R, Haskell, Kotlin
 </details>

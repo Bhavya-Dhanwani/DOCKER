@@ -22,6 +22,21 @@ if [ "$1" = "--uninstall" ]; then
   rm -rf "$LIB"
   echo "Sasta Docker removed."; exit 0
 fi
+# what the engine calls on the host: curl (pulls); newuidmap and slirp4netns for --rootless, the mode a normal user gets
+need=""
+command -v curl >/dev/null 2>&1 || need="$need curl"
+command -v newuidmap >/dev/null 2>&1 || need="$need uidmap"
+command -v slirp4netns >/dev/null 2>&1 || need="$need slirp4netns"
+if [ -n "$need" ]; then
+  echo "Installing what Sasta Docker needs:$need"
+  if command -v apt-get >/dev/null 2>&1; then apt-get update -qq && apt-get install -y $need
+  elif command -v dnf >/dev/null 2>&1; then dnf install -y $(echo $need | sed 's/uidmap/shadow-utils/')
+  elif command -v pacman >/dev/null 2>&1; then pacman -S --noconfirm --needed $(echo $need | sed 's/uidmap/shadow/')
+  elif command -v zypper >/dev/null 2>&1; then zypper --non-interactive install $(echo $need | sed 's/uidmap/shadow/')
+  elif command -v apk >/dev/null 2>&1; then apk add $(echo $need | sed 's/uidmap/shadow-uidmap/')
+  else false
+  fi || echo "warning: could not install$need; install them with your package manager (rootless mode needs uidmap and slirp4netns)"
+fi
 NAME="${SASTA_CMD:-}"
 if [ -z "$NAME" ] && [ -r /dev/tty ]; then
   printf "Which command do you want?

@@ -89,7 +89,7 @@ fn ensure_up(d: &Driver) -> Res {
             Ok(())
         }
         Driver::Lima { instance } => {
-            let out = Proc::new("limactl").args(["list", "--format", "{{.Status}}", instance]).output().map_err(|e| format!("limactl not found ({e}); install Lima: brew install lima"))?;
+            let out = Proc::new("limactl").args(["list", "--format", "{{.Status}}", instance]).output().map_err(|e| format!("limactl not found ({e}); `docker vm init` installs Lima and sets up the VM"))?;
             match String::from_utf8_lossy(&out.stdout).trim() {
                 "Running" => ssh_ready(d, instance),
                 "" => Err(format!("the Linux VM {instance:?} does not exist yet: run `docker vm init`").into()),
@@ -329,6 +329,8 @@ pub fn vm_version() -> Option<String> {
 pub fn manage(v: &VmCommand) -> Res {
     if let Some(reason) = native_reason() {
         return match v {
+            // only a WSL that is really missing (not SASTA_ENGINE=native or the tests' SASTA_NO_WSL)
+            VmCommand::Init { dry_run: false, .. } if reason == "WSL2 is not installed" => install_wsl(),
             VmCommand::Status => {
                 println!("VM:      none ({reason})");
                 println!("engine:  native Windows mode (Job Objects); Linux images need WSL2");
@@ -355,6 +357,31 @@ pub fn manage(v: &VmCommand) -> Res {
         },
         VmCommand::Status => status(),
     }
+}
+
+/// Windows without WSL2: switch it on. Windows asks for administrator rights and needs a restart afterwards.
+fn install_wsl() -> Res {
+    println!("-> WSL2 is not installed: installing it (Windows asks for administrator rights)");
+    run_ok(&["powershell", "-NoProfile", "-Command", "Start-Process wsl.exe -ArgumentList '--install','--no-distribution' -Verb RunAs -Wait"])?;
+    Err("WSL2 is installed now: restart Windows, then run `docker vm init` again (or press Set up in the app)".into())
+}
+
+/// macOS: Lima runs the VM. Install it when it is missing: with Homebrew if there is one, else its own release into /usr/local.
+fn ensure_lima(dry: bool) -> Res {
+    let works = |p: &str| Proc::new(p).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    if works("limactl") || dry {
+        return Ok(());
+    }
+    if works("brew") {
+        println!("-> installing Lima with Homebrew");
+        return run_ok(&["brew", "install", "lima"]);
+    }
+    println!("-> installing Lima from its GitHub release into /usr/local (asks for your password)");
+    let arch = if std::env::consts::ARCH == "aarch64" { "arm64" } else { "x86_64" };
+    crate::lifecycle::as_root(&format!(
+        "set -e; v=$(curl -fsSIL -o /dev/null -w '%{{url_effective}}' https://github.com/lima-vm/lima/releases/latest); v=${{v##*/v}}; \
+         mkdir -p /usr/local; curl -fsSL https://github.com/lima-vm/lima/releases/download/v$v/lima-$v-Darwin-{arch}.tar.gz | tar -xz -C /usr/local"
+    ))
 }
 
 fn status() -> Res {
@@ -442,7 +469,8 @@ fn init(d: &Driver, use_existing: bool, dry: bool) -> Res {
             }
         }
         Driver::Lima { instance } => {
-            let out = Proc::new("limactl").args(["list", "-q"]).output().map_err(|e| format!("limactl not found ({e}); install Lima: brew install lima"))?;
+            ensure_lima(dry)?;
+            let out = Proc::new("limactl").args(["list", "-q"]).output().map_err(|e| format!("limactl not found ({e}); `docker vm init` installs Lima and sets up the VM"))?;
             // Lima's default takes up to 4 GB of RAM and starts its own containerd, which our engine does not use.
             // More room (Kubernetes, big builds): `limactl stop rust-docker && limactl edit rust-docker --memory 4`
             let limits = [s("--memory=1.5"), s("--cpus=2"), s("--containerd=none")];

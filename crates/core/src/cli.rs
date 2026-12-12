@@ -36,7 +36,11 @@ usage:
   docker tag <source-image> <target-image>
   docker version
   docker vm init [--distro <name>] [--use-existing] [--dry-run] | start | stop | status
-  docker login [-u <user>] (-p <password> | --password-stdin) [server]
+  docker upgrade [--check]                  install the latest release (--check: print it if newer)
+  docker uninstall [--yes]                  remove Sasta Docker, its Linux VM and all images, containers and volumes
+  docker login [server]                     log in to a registry (default: Docker Hub); asks for the username and password
+               [-u <user>] [-p <password> | --password-stdin]   for scripts
+  docker login --list                       the registries you are logged in to
   docker logout [server]
   docker catalog [ls] | add <image> [description] | rm <image>
   docker images
@@ -479,7 +483,10 @@ pub enum Command {
     Load { input: String },
     Version,
     Vm(VmCommand),
-    Login { server: Option<String>, user: String, password: Password },
+    /// What is missing is asked for in the terminal.
+    Login { server: Option<String>, user: Option<String>, password: Option<Password> },
+    /// `docker login --list`: one `registry<TAB>user` line each.
+    Logins,
     Logout(Option<String>),
     Push(String),
     Tag { src: String, dst: String },
@@ -927,6 +934,9 @@ fn parse_save(args: Vec<String>) -> Result<Command> {
 }
 
 fn parse_login(args: Vec<String>) -> Result<Command> {
+    if args == ["--list"] {
+        return Ok(Command::Logins);
+    }
     let mut it = args.into_iter().peekable();
     let (mut user, mut password) = (None, None);
     while let Some(flag) = it.next_if(|a| a.starts_with('-')) {
@@ -942,11 +952,10 @@ fn parse_login(args: Vec<String>) -> Result<Command> {
     if it.next().is_some() {
         return Err(usage("too many arguments"));
     }
-    Ok(Command::Login {
-        server,
-        user: user.ok_or_else(|| usage("login needs -u <user>"))?,
-        password: password.ok_or_else(|| usage("login needs -p <password> or --password-stdin"))?,
-    })
+    if user.is_none() && password == Some(Password::Stdin) {
+        return Err(usage("--password-stdin needs -u <user>"));
+    }
+    Ok(Command::Login { server, user, password })
 }
 
 fn parse_build(args: Vec<String>) -> Result<BuildArgs> {
@@ -1635,14 +1644,17 @@ impl Command {
             Command::Push(n) => vec![s("push"), n.clone()],
             Command::Tag { src, dst } => vec![s("tag"), src.clone(), dst.clone()],
             Command::Login { server, user, password } => {
-                let mut a = vec![s("login"), s("-u"), user.clone()];
+                let mut a = vec![s("login")];
+                a.extend(user.iter().flat_map(|u| [s("-u"), u.clone()]));
                 match password {
-                    Password::Arg(p) => a.extend([s("-p"), p.clone()]),
-                    Password::Stdin => a.push(s("--password-stdin")),
+                    Some(Password::Arg(p)) => a.extend([s("-p"), p.clone()]),
+                    Some(Password::Stdin) => a.push(s("--password-stdin")),
+                    None => {}
                 }
                 a.extend(server.iter().cloned());
                 a
             }
+            Command::Logins => vec![s("login"), s("--list")],
             Command::Logout(server) => [vec![s("logout")], server.iter().cloned().collect()].concat(),
             Command::Images => vec![s("images")],
             Command::Rmi(n) => vec![s("rmi"), n.clone()],
@@ -1803,7 +1815,7 @@ mod tests {
             "run -d --name web -p 8080:80 -e A=1 -e B -v ./data:/data:ro --mem 64 --cpu 50 --procs 9 --cap-drop ALL --cap-add chown --security-opt no-new-privileges --privileged --rw --network host alpine sh -c id",
             "run alpine", "run --rm -d alpine sleep 1", "exec web ls -la", "ps", "ps -a", "logs web", "logs -f web", "stop web", "rm web", "rm -f web",
             "run --entrypoint /bin/sh -w /app -u 1000:1000 alpine -c id", "exec -t web sh", "run -d -t -i --restart on-failure:3 --health-cmd true --health-interval 5s --health-retries 2 alpine", "run --restart always --no-healthcheck alpine", "inspect web", "start web", "restart -t 3 web", "kill web", "pause web", "unpause web", "update --mem 64 --cpu 50 --procs 100 web", "wait web", "top web", "rename a b", "cp web:/x ./y", "cp ./y web:/x", "stats", "stats --no-stream a b", "daemon", "daemon --host tcp://127.0.0.1:2375", "compose up", "compose -f a.yml -p proj up -d --build", "compose down -v", "compose ps", "compose logs -f web", "compose config", "compose build", "network create n1", "network create --subnet 10.9.0.0/24 n2", "network connect n1 web", "network disconnect n1 web", "run -p 5353:53/udp -p 127.0.0.1:8080:80 -p [::1]:9090:90 -p 8000-8002:8100-8102 alpine", "network ls", "network rm n1", "network inspect n1", "run --network appnet --network-alias db --network-alias database alpine", "volume create data", "volume ls", "volume rm data", "volume inspect data", "volume prune", "system df", "container prune", "build -t app:1 -f Df --build-arg A=1 --build-arg B=2 --target final --no-cache .", "pull alpine", "push a:1",
-            "tag a b", "save -o x.tar a b:1", "load -i x.tar", "login -u me -p x ghcr.io", "login -u me --password-stdin", "logout", "logout ghcr.io", "images", "rmi a", "prune", "version",
+            "tag a b", "save -o x.tar a b:1", "load -i x.tar", "login -u me -p x ghcr.io", "login -u me --password-stdin", "login", "login ghcr.io", "login -u me", "login --list", "logout", "logout ghcr.io", "images", "rmi a", "prune", "version",
             "swarm init", "service create --name w --replicas 2 -p 80:80 alpine sleep 9", "service scale w=3 x=1", "stack deploy -c a.yml s",
         ] {
             let cmd = p(line).unwrap();
@@ -1840,17 +1852,18 @@ mod tests {
     fn registry_commands() {
         assert_eq!(
             p("login -u me -p secret localhost:5000").unwrap(),
-            Command::Login { server: Some("localhost:5000".into()), user: "me".into(), password: Password::Arg("secret".into()) }
+            Command::Login { server: Some("localhost:5000".into()), user: Some("me".into()), password: Some(Password::Arg("secret".into())) }
         );
         assert_eq!(
             p("login -u me --password-stdin").unwrap(),
-            Command::Login { server: None, user: "me".into(), password: Password::Stdin }
+            Command::Login { server: None, user: Some("me".into()), password: Some(Password::Stdin) }
         );
+        assert_eq!(p("login ghcr.io").unwrap(), Command::Login { server: Some("ghcr.io".into()), user: None, password: None });
         assert_eq!(p("logout").unwrap(), Command::Logout(None));
         assert_eq!(p("logout ghcr.io").unwrap(), Command::Logout(Some("ghcr.io".into())));
         assert_eq!(p("push a:1").unwrap(), Command::Push("a:1".into()));
         assert_eq!(p("tag a b").unwrap(), Command::Tag { src: "a".into(), dst: "b".into() });
-        for bad in ["login", "login -u me", "login -p x", "login -u me -p x a b", "push", "tag a", "tag a b c", "logout a b"] {
+        for bad in ["login --password-stdin", "login --list x", "login -u", "login -u me -p x a b", "push", "tag a", "tag a b c", "logout a b"] {
             assert!(p(bad).is_err(), "{bad}");
         }
     }

@@ -40,6 +40,13 @@ round_trip() { # <mode> <port>
   if [ $mode != none ]; then
     check "push without login is refused with a clear message" has "$($D tag app $repo:v1 2>&1; $D push $repo:v1 2>&1)" "docker login"
     check "login with a wrong password fails" sh -c "! $D login -u me -p wrong localhost:$port >/dev/null 2>&1"
+    printf 'me\nsecret\n' > "$ctx/keys"
+    out=$(python3 "$HERE/ptydrive.py" 24 80 "$ctx/keys" -- $D login localhost:$port)
+    check "login asks for username and password" has "$out" "Login Succeeded"
+    check "the typed password is not shown" sh -c '! echo "$1" | grep -q secret' _ "$out"
+    check "login --list names the user" has "$($D login --list)" "localhost:$port	me"
+    check "login without a terminal says what to do" has "$($D login localhost:$port 2>&1 </dev/null)" "--password-stdin"
+    $D logout localhost:$port >/dev/null
     check "login with the right password works" sh -c "echo secret | $D login -u me --password-stdin localhost:$port"
     check "credentials are stored with mode 600" eq "$(stat -c %a $RUST_DOCKER_HOME/store/auth.json)" 600
   else

@@ -10,6 +10,7 @@ mod engine;
 mod format;
 mod group_dialog;
 mod groups;
+mod login_dialog;
 mod parse;
 mod spec;
 mod state;

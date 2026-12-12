@@ -27,6 +27,9 @@ pub fn show(ui: &mut Ui, data: &Data, st: &mut UiState, out: &mut Vec<Cmd>) {
             if ui.button("🧹 Prune unused").clicked() {
                 out.push(Cmd::Confirm("Delete unused image layers and build leftovers?".into(), Task::new("Prune images", &["prune"])));
             }
+            if ui.add_enabled(!native, egui::Button::new("🔑 Log in…")).on_hover_text("Log in to Docker Hub or another registry").on_disabled_hover_text(crate::engine::WHY_DISABLED).clicked() {
+                out.push(Cmd::LoginDialog);
+            }
             if ui.button("🔨 Build…").clicked() {
                 out.push(Cmd::BuildDialog);
             }

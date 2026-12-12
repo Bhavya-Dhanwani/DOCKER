@@ -37,7 +37,7 @@ if [ "$1" = "--uninstall" ]; then
       $SUDO rm -f "$f"
     fi
   done
-  $SUDO rm -rf /usr/local/lib/sasta-docker
+  $SUDO rm -rf /usr/local/lib/sasta-docker "/Applications/Sasta Docker.app"
   [ "$OS" = Darwin ] && $SUDO pkgutil --forget dev.sasta.docker >/dev/null 2>&1 || true
   echo "Sasta Docker removed."
   exit 0
@@ -87,6 +87,10 @@ case "$OS" in
       $SUDO chmod 755 "$LIB/"*
       # small scripts, not links: macOS would otherwise look for the other programs next to the link
       $SUDO ln -sf docker "$LIB/skubectl"
+      # the app in Applications and Launchpad, started through the sdocker programs
+      $SUDO rm -rf "/Applications/Sasta Docker.app"
+      $SUDO cp -R "$TMP/pkg/Payload/Applications/Sasta Docker.app" /Applications/
+      $SUDO sed -i '' "s#^exec .*#exec $LIB/docker-gui#" "/Applications/Sasta Docker.app/Contents/MacOS/sasta-docker"
       for p in "$NAME:docker" "$NAME-gui:docker-gui" "skubectl:skubectl"; do
         $SUDO rm -f "/usr/local/bin/${p%:*}"
         printf '#!/bin/sh\nexec "%s/%s" "$@"\n' "$LIB" "${p#*:}" | $SUDO tee "/usr/local/bin/${p%:*}" >/dev/null
@@ -94,11 +98,16 @@ case "$OS" in
       done
     fi
     echo
-    echo "Done. macOS runs Linux containers in a small VM:"
-    echo "  brew install lima        (once)"
-    echo "  $NAME vm init           (once)"
+    # Linux containers run in a small VM: `vm init` installs Lima when it is missing and creates the VM. As
+    # yourself, not root (the VM belongs to you); an update run as root leaves it to `docker upgrade`.
+    if [ "$(id -u)" != 0 ] && [ -z "${SASTA_NO_VM:-}" ]; then
+      if [ -r /dev/tty ]; then "/usr/local/bin/$NAME" vm init </dev/tty; else "/usr/local/bin/$NAME" vm init; fi || echo "The VM was not set up; run:  $NAME vm init"
+    else
+      echo "Set up the Linux VM once, as yourself:  $NAME vm init"
+    fi
+    echo
+    echo "Done. Open Sasta Docker from Applications or Launchpad (it starts the VM, and stops it when you quit), or try:"
     echo "  $NAME run alpine echo hello"
-    echo "Desktop app: $( [ "$NAME" = docker ] && echo docker-gui || echo "$NAME-gui" )"
     ;;
   *) echo "Sasta Docker: this installer is for Linux and macOS (on Windows use install.ps1)" >&2; exit 1 ;;
 esac

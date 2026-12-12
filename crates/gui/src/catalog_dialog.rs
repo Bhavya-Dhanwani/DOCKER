@@ -1,14 +1,10 @@
 //! "Add image" dialog: your own images, the built-in catalog and Docker Hub search; tick images, pull them.
 use crate::{
     catalog, theme,
-    worker::{self, Res},
+    worker::{self, Res, background},
 };
 use eframe::egui::{self, RichText};
-use std::{
-    collections::HashSet,
-    sync::mpsc::{Receiver, channel},
-    thread,
-};
+use std::{collections::HashSet, sync::mpsc::Receiver};
 
 #[derive(Default)]
 pub struct CatalogDialog {
@@ -23,29 +19,16 @@ pub struct CatalogDialog {
     pub mine: Vec<(String, String)>,
     hits: Vec<catalog::Hit>,
     searching: Option<Receiver<Res<String>>>,
-    server: String,
-    user: String,
-    token: String,
-    login: Option<Receiver<Res<()>>>,
-    /// outcome of the last registry login or Hub search
+    /// outcome of the last Hub search
     note: Option<Res<String>>,
 }
 
 pub enum CatalogOutcome {
     Open,
     Cancel,
+    /// open the registry login window on top
+    Login,
     Pull(Vec<String>),
-}
-
-/// Runs `f` off the UI thread; the window repaints when the answer is ready.
-fn background<T: Send + 'static>(ctx: &egui::Context, f: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
-    let (tx, rx) = channel();
-    let ctx = ctx.clone();
-    thread::spawn(move || {
-        let _ = tx.send(f());
-        ctx.request_repaint();
-    });
-    rx
 }
 
 impl CatalogDialog {
@@ -80,10 +63,6 @@ impl CatalogDialog {
                 }
                 Err(e) => self.note = Some(Err(e)),
             }
-        }
-        if let Some(r) = self.login.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.login = None;
-            self.note = Some(r.map(|()| "Registry connected. Type a full image name above to pull it.".to_string()));
         }
     }
 
@@ -215,21 +194,9 @@ pub fn show(ctx: &egui::Context, d: &mut CatalogDialog, local: &[String]) -> Cat
                 }
             }
         });
-        ui.collapsing("Connect a registry (private images)", |ui| {
-            ui.add(egui::TextEdit::singleline(&mut d.server).hint_text("server, e.g. ghcr.io (empty = Docker Hub)").desired_width(380.0));
-            ui.add(egui::TextEdit::singleline(&mut d.user).hint_text("username").desired_width(380.0));
-            ui.add(egui::TextEdit::singleline(&mut d.token).password(true).hint_text("password or access token").desired_width(380.0));
-            let ready = !d.user.trim().is_empty() && !d.token.is_empty() && d.login.is_none();
-            if ui.add_enabled(ready, egui::Button::new("Connect")).clicked() {
-                let mut a = worker::args(&["login", "-u", d.user.trim(), "--password-stdin"]);
-                if !d.server.trim().is_empty() {
-                    a.push(d.server.trim().to_string());
-                }
-                let token = std::mem::take(&mut d.token);
-                d.note = None;
-                d.login = Some(background(ui.ctx(), move || worker::run_cli_input(&a, &token)));
-            }
-        });
+        if ui.button("🔑 Log in to a registry…").on_hover_text("For private images and higher Docker Hub limits").clicked() {
+            out = CatalogOutcome::Login;
+        }
         match &d.note {
             Some(Ok(m)) => {
                 ui.colored_label(theme::GREEN, m);

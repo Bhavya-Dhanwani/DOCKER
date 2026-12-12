@@ -157,6 +157,29 @@ pub fn login(root: &Path, registry: &str, user: &str, password: &str) -> Result<
     Ok(reg)
 }
 
+/// The logins `logout` can remove: registry -> user, from our own file and the credential helpers docker is configured with.
+pub fn logins(root: &Path) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    if let Some(cfg) = docker_config() {
+        let mut names: Vec<&str> = cfg["credHelpers"].as_object().into_iter().flat_map(|m| m.values()).filter_map(|v| v.as_str()).collect();
+        names.extend(cfg["credsStore"].as_str());
+        for n in names.into_iter().filter(|n| !n.contains(['/', '\\'])) {
+            out.extend(run_helper(n, "list", "").map(|o| helper_logins(&o)).unwrap_or_default());
+        }
+    }
+    out.extend(read_all(root).into_iter().map(|(reg, c)| (reg, c.user)));
+    out
+}
+
+/// A helper's `list` answer, `{"<server url>": "<user>"}`, by registry name (Docker's own token entries are not logins).
+fn helper_logins(json: &[u8]) -> BTreeMap<String, String> {
+    let all: BTreeMap<String, String> = serde_json::from_slice(json).unwrap_or_default();
+    all.into_iter()
+        .filter(|(_, user)| user != "<token>")
+        .filter_map(|(url, user)| Some((normalize_registry(if url == server_url(crate::reference::HUB) { "" } else { &url }).ok()?, user)))
+        .collect()
+}
+
 /// Forget the credentials (file and helper). Returns false if there were none.
 pub fn logout(root: &Path, registry: &str) -> Result<bool> {
     let reg = normalize_registry(registry)?;
@@ -209,6 +232,12 @@ mod tests {
     }
 
     #[test]
+    fn helper_list_becomes_registries() {
+        let l = helper_logins(br#"{"https://index.docker.io/v1/":"me","https://index.docker.io/v1/access-token":"me","ghcr.io":"you","x.io":"<token>"}"#);
+        assert_eq!(l.into_iter().collect::<Vec<_>>(), [("ghcr.io".to_string(), "you".to_string()), (crate::reference::HUB.to_string(), "me".to_string())]);
+    }
+
+    #[test]
     fn credentials_round_trip_and_are_per_registry() {
         let root = std::env::temp_dir().join(format!("rd-auth-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -217,6 +246,7 @@ mod tests {
         write_all(&root, &all).unwrap();
         assert_eq!(load(&root, "a.io").unwrap().user, "u");
         assert!(load(&root, "b.io").is_none());
+        assert_eq!(logins(&root).get("a.io").map(String::as_str), Some("u"));
         assert!(logout(&root, "a.io").unwrap());
         assert!(!logout(&root, "a.io").unwrap());
         assert!(load(&root, "a.io").is_none());

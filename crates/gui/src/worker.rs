@@ -25,6 +25,8 @@ pub enum Event {
     Df(Res<Df>),
     Stats(String, Res<StatRow>),
     Version(Res<String>),
+    /// a newer release than this one (empty: up to date); `bool`: the user asked, so say so either way
+    Latest(Res<String>, bool),
     Usage(Res<Vec<crate::usage::Sample>>),
     /// progress of a group run; idx None = the network step
     GroupStep { group: String, idx: Option<usize>, result: Res<String> },
@@ -77,6 +79,17 @@ pub fn run_cli_input(args: &[String], input: &str) -> Res<()> {
     }
     let out = child.wait_with_output().map_err(fail)?;
     if out.status.success() { Ok(()) } else { Err(clean_error(&String::from_utf8_lossy(&out.stderr))) }
+}
+
+/// Runs `f` off the UI thread; the window repaints when the answer is ready.
+pub fn background<T: Send + 'static>(ctx: &egui::Context, f: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
+    let (tx, rx) = channel();
+    let ctx = ctx.clone();
+    thread::spawn(move || {
+        let _ = tx.send(f());
+        ctx.request_repaint();
+    });
+    rx
 }
 
 pub fn args(a: &[&str]) -> Vec<String> {

@@ -602,10 +602,7 @@ fn disable(delete_data: bool) -> Res<i32> {
         remove_volumes(volumes()?.iter())?;
         let _ = output(&["network", "rm", NETWORK]); // it may never have existed
     }
-    let path = kubeconfig_path()?;
-    if path.is_file() {
-        edit_config(&path, remove)?;
-    }
+    forget_kubeconfig()?;
     println!("{}", if delete_data { "Kubernetes deleted, with all its data" } else { "Kubernetes stopped (its data is kept; `docker kubernetes reset` deletes it)" });
     Ok(0)
 }
@@ -811,6 +808,15 @@ fn rename(raw: &str, port: u16) -> Res<String> {
     v["contexts"][0]["context"]["user"] = CONTEXT.into();
     v["current-context"] = CONTEXT.into();
     Ok(serde_yaml::to_string(&v)?)
+}
+
+/// Take our cluster out of the user's kubeconfig (other clusters stay).
+pub fn forget_kubeconfig() -> Res {
+    let path = kubeconfig_path()?;
+    if path.is_file() {
+        edit_config(&path, remove)?;
+    }
+    Ok(())
 }
 
 fn kubeconfig_path() -> Res<PathBuf> {

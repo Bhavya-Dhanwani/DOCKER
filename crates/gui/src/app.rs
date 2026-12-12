@@ -6,6 +6,7 @@ use crate::{
     dialogs::{self, BuildDialog, Dialog, Outcome, RunDialog},
     group_dialog::{self, GroupDialog, GroupOutcome},
     groups::{self, GroupRun},
+    login_dialog::{self, LoginDialog},
     format::fmt_bytes,
     parse,
     state::{Cmd, Data, Kind, Level, Tab, Task, Toast, prune_toasts},
@@ -35,6 +36,8 @@ pub struct App {
     console: Option<Console>,
     stats: Option<StatsView>,
     dialog: Option<Dialog>,
+    /// on top of `dialog`, so ticked images in "Add image" survive a login
+    login: Option<LoginDialog>,
     confirm: Option<(String, Task)>,
     next_stream: u64,
     cui: containers::UiState,
@@ -53,7 +56,14 @@ pub struct App {
     version_started: Option<Instant>,
     version_pending: bool,
     logo: egui::TextureHandle,
+    /// a newer release, once a check found one
+    latest: Option<String>,
+    /// close the window on the next frame (after uninstalling, or when the Windows installer takes over)
+    close: bool,
 }
+
+const UPDATE: &str = "Update Sasta Docker";
+const UNINSTALL: &str = "Uninstall Sasta Docker";
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -62,7 +72,7 @@ impl App {
         let (w, rx) = Worker::new(cc.egui_ctx.clone());
         let groups_path = groups::default_path();
         let data = Data { groups: groups_path.as_deref().map(groups::load).unwrap_or_default(), ..Data::default() };
-        App {
+        let app = App {
             w,
             rx,
             tab: match std::env::var("SASTA_TAB").as_deref() {
@@ -79,6 +89,7 @@ impl App {
             console: None,
             stats: None,
             dialog: None,
+            login: None,
             confirm: None,
             next_stream: 0,
             cui: Default::default(),
@@ -96,7 +107,16 @@ impl App {
             version_started: None,
             version_pending: false,
             logo: cc.egui_ctx.load_texture("logo", crate::LOGO.to_color_image(), Default::default()),
-        }
+            latest: None,
+            close: false,
+        };
+        app.check_update(false);
+        app
+    }
+
+    /// `asked`: the user pressed the button, so the answer is shown even when there is nothing new
+    fn check_update(&self, asked: bool) {
+        self.w.spawn(move || Event::Latest(run_cli(&worker::args(&["upgrade", "--check"])).map(|o| o.trim().to_string()), asked));
     }
 
     fn toast(&mut self, level: Level, text: impl Into<String>) {
@@ -232,6 +252,12 @@ impl App {
                     self.data.native = engine::parse_native(&out);
                 }
             }
+            Event::Latest(r, asked) => match r {
+                Ok(v) if !v.is_empty() => self.latest = Some(v),
+                Ok(_) if asked => self.toast(Level::Ok, "You have the latest version"),
+                Err(e) if asked => self.toast(Level::Err, format!("Cannot check for updates: {e}")),
+                _ => {}
+            },
             Event::Usage(r) => {
                 self.usage_pending = false;
                 match r {
@@ -285,6 +311,13 @@ impl App {
                             }
                         }
                         self.toast(Level::Ok, format!("✔ {label}"));
+                        // Windows: the installer replaces this program, so it must close; elsewhere the new one runs from the next start
+                        if label == UNINSTALL || (label == UPDATE && cfg!(windows)) {
+                            self.close = true;
+                        } else if label == UPDATE {
+                            self.latest = None;
+                            self.toast(Level::Info, "Updated: reopen the app to use the new version");
+                        }
                     }
                     Err(e) => self.toast(Level::Err, format!("{label} failed: {e}")),
                 }
@@ -371,6 +404,7 @@ impl App {
                 }
                 Cmd::GroupDialog(imgs) => self.dialog = Some(Dialog::Group(GroupDialog::new(&imgs))),
                 Cmd::Console(title, args) => self.start_console(title, args, None, true),
+                Cmd::LoginDialog => self.login = Some(LoginDialog::open(ctx)),
                 Cmd::CatalogDialog => self.dialog = Some(Dialog::Catalog(Box::new(CatalogDialog::open()))),
                 Cmd::CopyNote(text, note) => {
                     ctx.copy_text(text);
@@ -405,6 +439,10 @@ impl App {
                     match catalog_dialog::show(ctx, c, &local) {
                         CatalogOutcome::Open => Outcome::Open,
                         CatalogOutcome::Cancel => Outcome::Cancel,
+                        CatalogOutcome::Login => {
+                            self.login = Some(LoginDialog::open(ctx));
+                            Outcome::Open
+                        }
                         CatalogOutcome::Pull(mut list) => {
                             let first = list.remove(0);
                             self.pull_queue = list.into();
@@ -425,6 +463,9 @@ impl App {
                     }
                 }
             }
+        }
+        if self.login.as_mut().is_some_and(|l| !login_dialog::show(ctx, l)) {
+            self.login = None;
         }
         if self.group_run.as_ref().is_some_and(|r| !group_dialog::show_progress(ctx, r)) {
             self.group_run = None;
@@ -481,6 +522,27 @@ impl App {
         }
         ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
             ui.add_space(8.0);
+            if ui.button("🗑 Uninstall everything").on_hover_text("Removes Sasta Docker, its Linux VM and every image, container and volume").clicked() {
+                self.confirm = Some((
+                    "Remove Sasta Docker with its Linux VM and every image, container and volume? This cannot be undone.".into(),
+                    Task::new(UNINSTALL, &["uninstall", "--yes"]),
+                ));
+            }
+            match self.latest.clone() {
+                Some(v) => {
+                    if ui.button(RichText::new(format!("⬆ Update to v{v}")).strong()).clicked() {
+                        self.confirm = Some((format!("Install Sasta Docker v{v}? Your images, containers and volumes stay."), Task::new(UPDATE, &["upgrade"])));
+                    }
+                }
+                None => {
+                    if ui.button("⟳ Check for updates").clicked() {
+                        self.check_update(true);
+                    }
+                }
+            }
+            if ui.add_enabled(self.data.native.is_none(), egui::Button::new("🔑 Registry login")).on_disabled_hover_text(engine::WHY_DISABLED).clicked() {
+                self.login = Some(LoginDialog::open(ui.ctx()));
+            }
             if ui.button(if self.dark { "☀ Light theme" } else { "🌙 Dark theme" }).clicked() {
                 self.dark = !self.dark;
                 theme::apply(ui.ctx(), self.dark);
@@ -555,6 +617,9 @@ impl eframe::App for App {
                         ui.label(RichText::new(format!("Reason: {why}")).weak().small());
                     }
                     ui.horizontal(|ui| {
+                        if ui.button("Install WSL2 now").on_hover_text("Asks for administrator rights; restart Windows afterwards").clicked() {
+                            cmds.push(Cmd::Console("Install WSL2".into(), worker::args(&["vm", "init"])));
+                        }
                         if ui.button("📋 Copy command").clicked() {
                             ui.ctx().copy_text(engine::INSTALL_COMMAND.to_string());
                         }
@@ -572,11 +637,17 @@ impl eframe::App for App {
                     ui.set_width(ui.available_width());
                     ui.label(RichText::new(format!("Cannot talk to the engine: {e}")).color(theme::RED));
                     ui.label(if cfg!(target_os = "macos") {
-                        "The Linux VM must exist and be running: run `docker vm init` once in a terminal (needs `brew install lima`), or `docker vm start`."
+                        "The Linux VM must exist and be running: press Set up now (or run `docker vm init`; it installs Lima if needed), or `docker vm start`."
                     } else {
                         "On Windows the Linux VM must exist first: run `docker vm init` once in a terminal."
                     });
-                    retry = ui.button("Retry now").clicked();
+                    ui.horizontal(|ui| {
+                        retry = ui.button("Retry now").clicked();
+                        // `docker vm init` also installs what the VM needs (Lima on macOS, WSL2 on Windows)
+                        if e.contains("vm init") && ui.button("Set up now").clicked() {
+                            cmds.push(Cmd::Console("Set up the Linux VM".into(), worker::args(&["vm", "init"])));
+                        }
+                    });
                 });
                 ui.add_space(6.0);
             }
@@ -597,5 +668,16 @@ impl eframe::App for App {
         self.apply(ctx, cmds);
         self.windows(ctx);
         self.toasts_ui(ctx);
+        if self.close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// macOS: the VM lives only as long as the app. It starts with the app's first command and stops here,
+    /// taking every container with it (those with a restart policy come back at the next start).
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if cfg!(target_os = "macos") && !self.close {
+            let _ = run_cli(&worker::args(&["vm", "stop"]));
+        }
     }
 }

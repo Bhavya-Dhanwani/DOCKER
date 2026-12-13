@@ -7,7 +7,7 @@ workflows:
     max_build_duration: 60
     environment:
       vars:
-        VERSION: 0.2.1 # shown by the package and the app
+        VERSION: 0.2.2 # shown by the package and the app
     scripts:
       - name: Build and package
         script: |

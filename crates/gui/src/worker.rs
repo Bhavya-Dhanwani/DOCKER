@@ -44,7 +44,23 @@ pub fn cli_path() -> PathBuf {
         // macOS: /usr/local/bin/docker-gui is a link into Sasta Docker.app, and the `docker` beside that link may be a real Docker
         exe = exe.canonicalize().unwrap_or(exe);
     }
-    exe.with_file_name(if cfg!(windows) { "docker.exe" } else { "docker" })
+    let cli = exe.with_file_name(if cfg!(windows) { "docker.exe" } else { "docker" });
+    // macOS: an update removed the folder this app started from (up to 0.2.0: /usr/local/lib/sasta-docker)
+    if cfg!(target_os = "macos") && !cli.exists() {
+        return PathBuf::from(APP_BUNDLE).join("Contents/MacOS/docker");
+    }
+    cli
+}
+
+pub const APP_BUNDLE: &str = "/Applications/Sasta Docker.app";
+
+/// Start the CLI and leave it running: it outlives the app.
+pub fn detach(args: &[String]) {
+    let mut c = command(args);
+    c.stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    let _ = c.spawn();
 }
 
 fn command(args: &[String]) -> Command {

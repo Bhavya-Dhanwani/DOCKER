@@ -62,10 +62,12 @@ pub struct App {
     uninstall: Option<Uninstall>,
     /// close the window on the next frame (after uninstalling, or when the Windows installer takes over)
     close: bool,
+    opened: Instant,
 }
 
 const UPDATE: &str = "Update Sasta Docker";
 const UNINSTALL: &str = "Uninstall Sasta Docker";
+const SETUP: &str = "Set up the Linux VM";
 
 struct Uninstall {
     stream: u64,
@@ -130,6 +132,7 @@ impl App {
             latest: None,
             uninstall: None,
             close: false,
+            opened: Instant::now(),
         };
         app.check_update(false);
         app
@@ -334,6 +337,10 @@ impl App {
                         self.toast(Level::Ok, format!("✔ {label}"));
                         // Windows: the installer replaces this program, so it must close; elsewhere the new one runs from the next start
                         if label == UPDATE && cfg!(windows) {
+                            self.close = true;
+                        } else if label == UPDATE && cfg!(target_os = "macos") {
+                            // reopen: this process is still the old version
+                            let _ = std::process::Command::new("open").args(["-n", worker::APP_BUNDLE]).spawn();
                             self.close = true;
                         } else if label == UPDATE {
                             self.latest = None;
@@ -711,8 +718,22 @@ impl eframe::App for App {
                 });
                 ui.add_space(6.0);
             }
+            // the first command starts the VM (and the others wait for it), which takes a while: say so
+            let setting_up = self.console.as_ref().is_some_and(|c| c.running && c.title == SETUP);
+            let starting = !cfg!(target_os = "linux") && !self.data.is_loaded(Kind::Containers) && self.opened.elapsed() > Duration::from_secs(1);
+            if setting_up || starting {
+                egui::Frame::new().fill(theme::ACCENT.gamma_multiply(0.25)).corner_radius(6).inner_margin(10).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(RichText::new(if setting_up { "Setting up the Linux VM…" } else { "Starting the Linux VM…" }).strong());
+                    });
+                    ui.label("Please wait and keep the app open. The first time can take a few minutes.");
+                });
+                ui.add_space(6.0);
+            }
             // native mode: empty lists are normal, the engine is not "unavailable"
-            let err = if self.data.native.is_some() { None } else { self.data.errors.get(&Kind::Containers).or_else(|| self.data.errors.get(&self.tab_kind())) };
+            let err = if self.data.native.is_some() || setting_up { None } else { self.data.errors.get(&Kind::Containers).or_else(|| self.data.errors.get(&self.tab_kind())) };
             if let Some(e) = err {
                 egui::Frame::new().fill(theme::RED.gamma_multiply(0.25)).corner_radius(6).inner_margin(10).show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -726,7 +747,7 @@ impl eframe::App for App {
                         retry = ui.button("Retry now").clicked();
                         // `docker vm init` also installs what the VM needs (Lima on macOS, WSL2 on Windows)
                         if e.contains("vm init") && ui.button("Set up now").clicked() {
-                            cmds.push(Cmd::Console("Set up the Linux VM".into(), worker::args(&["vm", "init"])));
+                            cmds.push(Cmd::Console(SETUP.into(), worker::args(&["vm", "init"])));
                         }
                     });
                 });
@@ -756,10 +777,14 @@ impl eframe::App for App {
 
     /// macOS: the VM lives only as long as the app. It starts with the app's first command and stops here,
     /// taking every container with it (those with a restart policy come back at the next start).
+    ///
+    /// Cmd+Q calls this from inside AppKit's quit handler: waiting here freezes the app until it is force
+    /// quit, so the stop runs on by itself and the process ends at once, before anything else is torn down.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if cfg!(target_os = "macos") && !self.close && self.uninstall.is_none() {
-            let _ = run_cli(&worker::args(&["vm", "stop"]));
+            worker::detach(&worker::args(&["vm", "stop"]));
         }
+        std::process::exit(0);
     }
 }
 

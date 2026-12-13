@@ -126,8 +126,8 @@ pub fn upgrade(args: &[String]) -> Res {
 }
 
 /// What the engine keeps in a data folder the user picked (anything else in there is theirs and stays).
-const OURS: [&str; 20] = [
-    "api-meta", "bin", "boot_id", "cgroups", "containers", "events.jsonl", "kubernetes", "logs", "networks", "resume.lock", "run", "scratch", "store", "swarm", "tmp", "vm", "volumes", "auth.json", "groups.json", "vm-engine",
+const OURS: [&str; 21] = [
+    "api-meta", "bin", "boot_id", "cgroups", "containers", "events.jsonl", "kubernetes", "logs", "networks", "resume.lock", "run", "scratch", "store", "swarm", "tmp", "vm", "volumes", "auth.json", "groups.json", "vm-engine", "vm.lock",
 ];
 
 /// Delete a data folder: all of it when it carries our name, only our entries when the user picked it.

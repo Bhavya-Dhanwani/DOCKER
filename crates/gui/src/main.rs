@@ -34,8 +34,11 @@ impl Logo {
 }
 
 fn main() -> eframe::Result {
+    // macOS: the Dock shows the bundle's icon; setting one here would replace it with the small bare whale.
+    // An empty one says "leave it" (none at all would put egui's own logo there).
+    let icon = if cfg!(target_os = "macos") { egui::IconData::default() } else { egui::IconData { rgba: LOGO_RGBA.to_vec(), width: 128, height: 128 } };
     let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1040.0, 680.0]).with_min_inner_size([760.0, 440.0]).with_title("Sasta Docker").with_icon(egui::IconData { rgba: LOGO_RGBA.to_vec(), width: 128, height: 128 }),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1040.0, 680.0]).with_min_inner_size([760.0, 440.0]).with_title("Sasta Docker").with_icon(icon),
         ..Default::default()
     };
     eframe::run_native("docker-gui", opts, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))

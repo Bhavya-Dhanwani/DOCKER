@@ -71,7 +71,15 @@ fn has(list: &[String], name: &str) -> bool {
 
 /// Make sure the VM exists, is running (and stays running after this command ends) and has this version's engine.
 fn ensure_up(d: &Driver) -> Res {
-    boot(d)?;
+    // The app starts several commands at once, and each would start a stopped VM: on a first run all but one
+    // failed. Commands share the lock while the VM runs; starting, setting up and stopping it take it alone.
+    let lock = vm_lock()?;
+    lock.lock_shared()?;
+    if !is_running(d) {
+        lock.unlock()?;
+        lock.lock()?;
+    }
+    boot(d)?; // looks again: another command may have started it while we waited
     update_engine(d);
     Ok(())
 }
@@ -121,6 +129,20 @@ fn install_script() -> String {
 fn note_engine(d: &Driver) -> Res {
     fs::create_dir_all(registry::data_dir())?;
     Ok(fs::write(engine_note(), format!("{} {}", d.name(), env!("CARGO_PKG_VERSION")))?)
+}
+
+/// Unlocked when the file is dropped (or the process ends).
+fn vm_lock() -> Res<fs::File> {
+    fs::create_dir_all(registry::data_dir())?;
+    Ok(fs::File::create(registry::data_dir().join("vm.lock"))?)
+}
+
+/// Lima says "Running" before a start has finished, hence this is only asked under the lock.
+fn is_running(d: &Driver) -> bool {
+    match d {
+        Driver::Wsl { distro } => has(&wsl_names(&["-l", "--running", "-q"]), distro),
+        Driver::Lima { instance } => Proc::new("limactl").args(["list", "--format", "{{.Status}}", instance]).output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "Running"),
+    }
 }
 
 fn boot(d: &Driver) -> Res {
@@ -418,10 +440,15 @@ pub fn manage(v: &VmCommand) -> Res {
             println!("VM {:?} is running", d.name());
             Ok(())
         }
-        VmCommand::Stop => match driver(None)? {
-            Driver::Wsl { distro } => run_ok(&["wsl.exe", "--terminate", &distro]),
-            Driver::Lima { instance } => run_ok(&["limactl", "stop", &instance]),
-        },
+        VmCommand::Stop => {
+            let d = driver(None)?;
+            let lock = vm_lock()?;
+            lock.lock()?; // a start in progress finishes first
+            match d {
+                Driver::Wsl { distro } => run_ok(&["wsl.exe", "--terminate", &distro]),
+                Driver::Lima { instance } => run_ok(&["limactl", "stop", &instance]),
+            }
+        }
         VmCommand::Status => status(),
     }
 }
@@ -513,6 +540,11 @@ fn init(d: &Driver, use_existing: bool, dry: bool) -> Res {
     let bin = linux_binary()?;
     let s = |x: &str| x.to_string();
     let mut fresh = false;
+    // the app's commands wait until the VM is set up
+    let lock = if dry { None } else { Some(vm_lock()?) };
+    if let Some(l) = &lock {
+        l.lock()?;
+    }
 
     match d {
         Driver::Wsl { distro } => {
@@ -571,6 +603,7 @@ fn init(d: &Driver, use_existing: bool, dry: bool) -> Res {
             eprintln!("warning: {e}\n         `docker pull` needs curl inside the VM; run: wsl -d {} -u root -- apk add curl", d.name());
         }
     }
+    drop(lock); // vm_version takes it again
     if !dry {
         println!("engine: {}", vm_version().unwrap_or_else(|| "installed, but not answering yet".into()));
         println!("Done. Try: docker pull alpine && docker run alpine echo hello");

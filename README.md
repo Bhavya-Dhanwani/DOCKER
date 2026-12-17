@@ -608,3 +608,7 @@ MIT licensed, see [LICENSE](LICENSE) &nbsp;·&nbsp; progress log: [ROADMAP.md](R
 <sub>Made by <a href="https://github.com/Bhavya-Dhanwani">Bhavya Dhanawani</a></sub>
 
 </div>
+
+---
+
+Built by [Bhavya Dhanwani](https://www.bhavyadhanwani.dev).

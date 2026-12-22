@@ -1,0 +1,27 @@
+/* never in the way of what is under or beside it */
+.word {
+  position: relative; /* the letters are measured from here */
+  display: inline-block;
+  pointer-events: none;
+  user-select: none;
+}
+
+.whole {
+  display: inline-block;
+  white-space: nowrap;
+}
+
+.ch {
+  display: inline-block;
+  transform-origin: 50% 80%;
+  will-change: transform;
+}
+
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

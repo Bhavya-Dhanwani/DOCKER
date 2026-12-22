@@ -1,0 +1,99 @@
+.install {
+  position: relative;
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+  padding: 14svh var(--edge) var(--edge);
+}
+
+.words {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  justify-items: start;
+  gap: 20px;
+  width: min(58vw, 1000px);
+}
+
+.words h2 {
+  margin-bottom: 1svh;
+  font: clamp(64px, 13vw, 250px) / 0.9 var(--wide);
+  letter-spacing: -0.06em;
+  white-space: nowrap;
+}
+
+.systems {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: #2b2b2f;
+}
+
+.systems button {
+  height: 40px;
+  padding: 0 20px;
+  border-radius: 999px;
+  transition:
+    background 0.3s ease,
+    color 0.3s ease;
+}
+
+.systems [aria-pressed='true'] {
+  background: var(--lime);
+  color: var(--ink);
+}
+
+.note {
+  max-width: 52ch;
+  font-size: 18px;
+  text-wrap: pretty;
+}
+
+.files a,
+.foot a {
+  text-decoration: underline;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 4px;
+  transition: color 0.2s ease;
+}
+
+.files a {
+  margin-left: 14px;
+}
+
+.files a:hover,
+.foot a:hover {
+  color: var(--lime);
+}
+
+.foot {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 30px;
+  margin-top: auto;
+  padding-top: 60px;
+  font-size: 15px;
+}
+
+@media (max-width: 760px) {
+  .install {
+    min-height: 130svh;
+  }
+
+  .words {
+    width: 100%;
+  }
+
+  .words h2 {
+    font-size: 19vw;
+  }
+
+  .files a {
+    display: inline-block;
+    margin: 6px 14px 0 0;
+  }
+}

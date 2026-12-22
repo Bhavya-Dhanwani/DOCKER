@@ -1,0 +1,109 @@
+@font-face {
+  font-family: 'Formula';
+  src: url('./fonts/PPFormula-NarrowSemibold.ttf');
+  font-display: block;
+}
+
+@font-face {
+  font-family: 'Formula Wide';
+  src: url('./fonts/PPFormula-ExtendedBold.ttf');
+  font-display: block;
+}
+
+/* Formula's hyphens touch, so --mem reads as one long dash: borrow the mono's */
+@font-face {
+  font-family: 'Formula';
+  src: url('@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2');
+  unicode-range: U+2D;
+  font-display: block;
+}
+
+:root {
+  --night: #141416;
+  --paper: #f1f1ee;
+  --ink: #111;
+  --lime: #d4ff3f;
+  --edge: clamp(16px, 1.6vw, 28px);
+  --in-out: cubic-bezier(0.7, 0, 0.2, 1);
+  --out: cubic-bezier(0.16, 1, 0.3, 1);
+  --wide: 'Formula Wide', sans-serif;
+  --mono: 'JetBrains Mono Variable', ui-monospace, monospace;
+  color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html {
+  background: var(--night);
+  scrollbar-width: thin;
+  scrollbar-color: var(--paper) var(--night);
+}
+
+html,
+body {
+  max-width: 100vw;
+  overflow-x: clip;
+}
+
+body {
+  color: var(--paper);
+  font: 16px/1.35 'Formula', system-ui, sans-serif;
+  font-variant-ligatures: no-contextual;
+  cursor: default;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3 {
+  font: inherit;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+button {
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  cursor: pointer;
+}
+
+ul,
+ol {
+  list-style: none;
+}
+
+img,
+svg,
+video,
+canvas {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+::selection {
+  background: var(--lime);
+  color: var(--ink);
+}
+
+:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+
+/* only while Lenis runs the scrolling */
+html.lenis {
+  height: auto;
+}

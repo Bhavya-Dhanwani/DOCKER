@@ -1,0 +1,51 @@
+.sheet {
+  position: fixed;
+  z-index: 100;
+  inset: 0;
+  background: var(--lime);
+  color: var(--ink);
+  transition: translate 0.9s cubic-bezier(0.76, 0, 0.24, 1) 0.3s;
+}
+
+.sheet[data-done] {
+  translate: 0 -100%;
+}
+
+.what {
+  position: absolute;
+  top: var(--edge);
+  left: var(--edge);
+  font-size: 15px;
+}
+
+.count {
+  position: absolute;
+  left: calc(var(--edge) - 0.04em);
+  bottom: calc(var(--edge) + 6px);
+  display: flex;
+  overflow: hidden;
+  font: clamp(64px, 19vw, 340px) / 1 var(--wide);
+  letter-spacing: -0.05em;
+  opacity: 0;
+}
+
+.sheet[data-typed] .count {
+  opacity: 1;
+}
+
+.count span {
+  display: inline-block;
+  transition: translate 0.55s cubic-bezier(0.76, 0, 0.24, 1);
+}
+
+.sheet[data-done] .count span {
+  translate: 0 -110%;
+}
+
+.line {
+  position: absolute;
+  inset: auto var(--edge) var(--edge);
+  height: 2px;
+  background: currentColor;
+  transform-origin: left;
+}

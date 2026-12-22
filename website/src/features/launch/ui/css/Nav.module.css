@@ -1,0 +1,146 @@
+.top {
+  position: fixed;
+  z-index: 30;
+  top: var(--edge);
+  left: var(--edge);
+  right: var(--edge);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  pointer-events: none;
+  transition:
+    translate 0.55s var(--in-out),
+    color 0.3s ease;
+}
+
+.top[data-away]:not(:focus-within) {
+  translate: 0 -160%;
+}
+
+.top[data-ink] {
+  --pill: var(--ink);
+  --pill-ink: var(--paper);
+  color: var(--ink);
+}
+
+.top > * {
+  pointer-events: auto;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font: 14px/1 var(--wide);
+}
+
+.brand img {
+  width: 44px;
+  height: auto;
+  transition: rotate 0.6s var(--out);
+}
+
+.brand:hover img {
+  rotate: -14deg;
+}
+
+.nav {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+}
+
+.links {
+  display: flex;
+  gap: 24px;
+  font-size: 15px;
+}
+
+.links a {
+  position: relative;
+  display: inline-block;
+}
+
+.links a::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 -3px;
+  height: 1.5px;
+  background: currentColor;
+  scale: 0 1;
+  transform-origin: right;
+  transition: scale 0.45s var(--in-out);
+}
+
+.links a:hover::after,
+.links a:focus-visible::after {
+  scale: 1 1;
+  transform-origin: left;
+}
+
+.more {
+  display: none;
+}
+
+.menu {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  padding: 90px var(--edge) var(--edge);
+  background: var(--lime);
+  color: var(--ink);
+  font: clamp(36px, 11vw, 64px) / 1.25 var(--wide);
+  letter-spacing: -0.03em;
+}
+
+.menu a {
+  display: block;
+}
+
+/* the same button in the same place, its lines crossed */
+.menu .more {
+  position: absolute;
+  top: var(--edge);
+  right: var(--edge);
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.menu .more span {
+  rotate: 45deg;
+  translate: 0 4px;
+}
+
+.menu .more span + span {
+  rotate: -45deg;
+  translate: 0 -4px;
+}
+
+@media (max-width: 760px) {
+  .links {
+    display: none;
+  }
+
+  .nav {
+    gap: 10px;
+  }
+
+  .more {
+    display: grid;
+    place-content: center;
+    gap: 6px;
+    width: 46px;
+    height: 46px;
+    border-radius: 50%;
+    background: var(--pill, var(--paper));
+    color: var(--pill-ink, var(--ink));
+  }
+
+  .more span {
+    width: 18px;
+    height: 2px;
+    background: currentColor;
+  }
+}

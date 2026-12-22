@@ -1,0 +1,105 @@
+.track {
+  --p: 0;
+  position: relative;
+  height: 210svh;
+}
+
+.hero {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  overflow: clip;
+}
+
+/* behind the whale: the canvas is at 1, whatever is in front of it at 2 */
+.name {
+  position: absolute;
+  z-index: 0;
+  top: clamp(84px, 13svh, 150px);
+  left: 0;
+  right: 0;
+  display: flex;
+  justify-content: center;
+  gap: 1.02em; /* the top crate stands in it */
+  font: min(10.6vw, 40svh) / 1 var(--wide);
+  letter-spacing: -0.055em;
+  white-space: nowrap;
+}
+
+.name > span:first-child {
+  translate: calc(var(--p) * var(--p) * -75vw) 0;
+}
+
+.name > span:last-child {
+  translate: calc(var(--p) * var(--p) * 75vw) 0;
+}
+
+.foot {
+  position: absolute;
+  z-index: 2;
+  inset: auto var(--edge) clamp(16px, 3.4svh, 34px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  gap: 18px;
+  text-align: center;
+  opacity: calc(1 - var(--p) * 4);
+  translate: 0 calc(var(--p) * 160px);
+}
+
+.line {
+  font: clamp(20px, 1.9vw, 30px) / 1.1 var(--wide);
+  letter-spacing: -0.03em;
+  text-wrap: balance;
+}
+
+.get {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  max-width: 100%;
+}
+
+.get > button {
+  min-width: 0;
+  height: 64px;
+  padding: 0 14px 0 26px;
+}
+
+.note {
+  font-size: 16px;
+}
+
+.note a {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.note a:hover {
+  color: var(--lime);
+}
+
+@media (max-width: 1240px) {
+  .get > button {
+    padding-left: 20px;
+  }
+
+  .get code {
+    font-size: 11.5px;
+  }
+}
+
+@media (max-width: 760px) {
+  .name {
+    top: 92px;
+    flex-direction: column;
+    align-items: center;
+    gap: 0;
+    font-size: min(21vw, 17svh);
+    line-height: 0.88;
+  }
+
+  .foot {
+    bottom: 34px;
+  }
+}

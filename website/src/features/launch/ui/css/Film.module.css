@@ -1,0 +1,87 @@
+.track {
+  --p: 0;
+  position: relative;
+  z-index: 2;
+  height: 260svh;
+}
+
+.stage {
+  --e: calc(var(--p) * var(--p) * (3 - 2 * var(--p)));
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  overflow: clip;
+  display: grid;
+  place-items: center;
+}
+
+.card {
+  position: relative;
+  width: calc(38vw + var(--e) * 62vw);
+  height: calc(21.4vw + var(--e) * (min(100svh, 56.25vw) - 21.4vw)); /* never so tall that its sides are cut */
+  border-radius: calc(18px * (1 - var(--e)));
+  rotate: calc(-7deg * (1 - var(--e)));
+  overflow: hidden;
+}
+
+.card video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.left,
+.right {
+  position: absolute;
+  font: clamp(34px, 7.2vw, 128px) / 1 var(--wide);
+  letter-spacing: -0.045em;
+  white-space: nowrap;
+}
+
+.left {
+  top: 17svh;
+  left: var(--edge);
+  translate: calc(var(--e) * -110%) 0;
+}
+
+.right {
+  right: var(--edge);
+  bottom: 15svh;
+  translate: calc(var(--e) * 110%) 0;
+}
+
+.full {
+  position: absolute;
+  right: var(--edge);
+  bottom: var(--edge);
+  height: 42px;
+  padding: 0 18px;
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--ink);
+  opacity: clamp(0, (var(--p) - 0.85) * 8, 1);
+  transition: background 0.3s ease;
+}
+
+.full:hover {
+  background: var(--lime);
+}
+
+@media (max-width: 760px) {
+  .card {
+    width: calc(74vw + var(--e) * 26vw);
+    height: calc(41.6vw + var(--e) * 14.65vw);
+  }
+
+  /* the film stays a band here, so the words stay round it */
+  .left {
+    top: 24svh;
+    translate: none;
+  }
+
+  .right {
+    bottom: 24svh;
+    translate: none;
+  }
+}

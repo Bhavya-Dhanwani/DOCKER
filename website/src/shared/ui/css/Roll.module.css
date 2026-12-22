@@ -1,0 +1,33 @@
+.roll {
+  display: inline-block;
+  overflow: hidden;
+  line-height: 1.2;
+  vertical-align: bottom;
+}
+
+.ch {
+  display: inline-block;
+  text-shadow: 0 1.6em currentColor; /* further than the line is tall: the wide face sits high and would peek in */
+  transition: translate 0.45s cubic-bezier(0.7, 0, 0.2, 1) calc(var(--i) * 28ms);
+}
+
+/* The hovered link rolls its letters up. */
+:hover > .roll .ch,
+:focus-visible > .roll .ch {
+  translate: 0 -1.6em;
+}
+
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ch {
+    transition: none;
+  }
+}

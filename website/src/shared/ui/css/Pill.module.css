@@ -1,0 +1,72 @@
+.pill {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  height: 46px;
+  padding: 0 6px 0 20px;
+  border-radius: 999px;
+  background: var(--pill, var(--paper));
+  color: var(--pill-ink, var(--ink));
+  white-space: nowrap;
+  transition:
+    color 0.3s ease,
+    background 0.4s ease,
+    scale 0.3s ease;
+}
+
+.drop {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  color: var(--ink);
+}
+
+.drop::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--lime);
+  transition: scale 0.55s var(--in-out);
+}
+
+.pill:hover,
+.pill:focus-visible {
+  color: var(--ink);
+}
+
+.pill:hover .drop::before,
+.pill:focus-visible .drop::before {
+  scale: 12;
+}
+
+.pill:hover svg,
+.pill:focus-visible svg {
+  animation: drop 0.55s var(--in-out);
+}
+
+.pill:active {
+  scale: 0.97;
+}
+
+@keyframes drop {
+  49% {
+    translate: 0 30px;
+  }
+  50% {
+    translate: 0 -30px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pill:hover svg,
+  .pill:focus-visible svg {
+    animation: none;
+  }
+}

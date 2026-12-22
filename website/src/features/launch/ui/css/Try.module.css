@@ -1,0 +1,181 @@
+.track {
+  position: relative;
+  height: 380svh;
+}
+
+.try {
+  position: sticky;
+  top: 0;
+  min-height: 100svh;
+  display: flex;
+  align-items: center;
+  padding: 90px var(--edge) var(--edge);
+}
+
+.words {
+  position: relative;
+  z-index: 2;
+  width: min(52vw, 900px);
+}
+
+.words h2 {
+  font: clamp(44px, 7.4vw, 136px) / 0.95 var(--wide);
+  letter-spacing: -0.05em;
+}
+
+.words > p {
+  max-width: 44ch;
+  margin: 18px 0 26px;
+  font-size: 19px;
+  text-wrap: pretty;
+}
+
+.window {
+  border: 1px solid #ffffff24;
+  border-radius: 14px;
+  background: #0b0b0c;
+  font: 500 14px/1.6 var(--mono);
+  cursor: text;
+}
+
+.screen {
+  height: clamp(180px, 31svh, 340px);
+  overflow: auto;
+  padding: 18px 20px 6px;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #ffffff40 transparent;
+}
+
+.screen pre {
+  font: inherit;
+  color: #ffffffb8;
+}
+
+.screen pre[data-typed] {
+  color: var(--paper);
+}
+
+.line {
+  display: flex;
+  gap: 10px;
+  padding: 6px 20px 18px;
+  color: var(--lime);
+}
+
+.line input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--paper);
+  font: inherit;
+  caret-color: var(--lime);
+}
+
+.line input::placeholder {
+  color: #ffffff80;
+}
+
+.window:has(input:focus-visible) {
+  border-color: var(--lime);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.chips button {
+  padding: 9px 14px;
+  border-radius: 999px;
+  background: #ffffff14;
+  font: 500 12.5px/1.2 var(--mono);
+  transition:
+    background 0.25s ease,
+    color 0.25s ease,
+    scale 0.25s var(--out);
+}
+
+.chips button:hover {
+  background: var(--lime);
+  color: var(--ink);
+}
+
+.chips button:active {
+  scale: 0.95;
+}
+
+.count {
+  position: absolute;
+  z-index: 2;
+  right: var(--edge);
+  bottom: var(--edge);
+  text-align: right;
+}
+
+.count b {
+  color: var(--lime);
+  font: 40px/1 var(--wide);
+}
+
+.count small {
+  display: block;
+  font-size: 14px;
+  opacity: 0.65;
+}
+
+@media (max-width: 760px) {
+  .try {
+    align-items: flex-end;
+    padding: 36svh var(--edge) 14px;
+  }
+
+  .words {
+    width: 100%;
+    margin-bottom: 66px;
+  }
+
+  .words > p {
+    margin: 12px 0 18px;
+    font-size: 17px;
+  }
+
+  .screen {
+    height: 21svh;
+  }
+
+  .window {
+    font-size: 13px;
+  }
+
+  .line input {
+    font-size: 16px; /* smaller, and iOS zooms the page in */
+  }
+
+  .chips {
+    flex-wrap: nowrap;
+    margin-inline: calc(-1 * var(--edge));
+    padding-inline: var(--edge);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .chips button {
+    white-space: nowrap;
+  }
+}
+
+/* nothing types by itself, or the screen is too low to hold it all: an ordinary section */
+@media (prefers-reduced-motion: reduce), (max-height: 620px) {
+  .track {
+    height: auto;
+  }
+
+  .try {
+    position: relative;
+  }
+}

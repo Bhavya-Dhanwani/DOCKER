@@ -1,0 +1,110 @@
+.track {
+  position: relative;
+  z-index: 2;
+  height: 420svh;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.app {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 70px var(--edge) 20px;
+  overflow: clip;
+}
+
+.app h2 {
+  font: clamp(44px, min(10vw, 17svh), 190px) / 0.95 var(--wide);
+  letter-spacing: -0.055em;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: minmax(260px, 0.42fr) 1fr;
+  gap: 4vw;
+  align-items: center;
+  margin-top: 4svh;
+}
+
+.list button {
+  display: grid;
+  width: 100%;
+  padding: 14px 0;
+  opacity: 0.6;
+  transition: opacity 0.3s ease;
+}
+
+.list strong {
+  font: clamp(20px, 1.9vw, 32px) / 1.1 var(--wide);
+  letter-spacing: -0.03em;
+}
+
+/* only the picked one says more */
+.list span {
+  max-width: 34ch;
+  max-height: 0;
+  overflow: hidden;
+  font-size: 17px;
+  opacity: 0;
+  transition:
+    max-height 0.5s var(--out),
+    opacity 0.3s ease,
+    margin 0.5s var(--out);
+}
+
+.list [aria-pressed='true'],
+.list button:hover {
+  opacity: 1;
+}
+
+.list [aria-pressed='true'] span {
+  max-height: 80px;
+  margin-top: 6px;
+  opacity: 1;
+}
+
+.deep {
+  width: min(100%, 92svh);
+  justify-self: end;
+  perspective: 1400px;
+}
+
+.frame {
+  --rx: 0deg;
+  --ry: 0deg;
+  aspect-ratio: 1280 / 790;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #1a1a1a;
+  box-shadow: 0 40px 80px -30px #0007;
+  transform: rotateX(var(--rx)) rotateY(var(--ry));
+  transition: transform 0.6s var(--out);
+}
+
+.frame img {
+  display: block;
+  width: 100%;
+  height: auto;
+  transition: transform 0.9s var(--out), transform-origin 0.9s var(--out);
+}
+
+@media (max-width: 760px) {
+  .row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .deep {
+    order: -1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .frame img,
+  .list span {
+    transition: none;
+  }
+}

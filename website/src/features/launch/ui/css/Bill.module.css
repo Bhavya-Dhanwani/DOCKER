@@ -1,0 +1,227 @@
+.bill {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: 1fr minmax(0, 560px);
+  gap: 6vw;
+  padding: 0 7vw 0 var(--edge);
+  background: var(--lime);
+  color: var(--ink);
+  --pill: var(--ink);
+  --pill-ink: var(--paper);
+}
+
+.words {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  align-self: start;
+  display: grid;
+  align-content: center;
+  justify-items: start;
+  gap: 26px;
+}
+
+.words h2 {
+  font: clamp(38px, 5.6vw, 104px) / 0.98 var(--wide);
+  letter-spacing: -0.045em;
+  text-wrap: balance;
+}
+
+.words p {
+  max-width: 38ch;
+  font-size: 19px;
+  text-wrap: pretty;
+}
+
+.words a:hover {
+  color: var(--ink);
+}
+
+.track {
+  height: 340svh;
+}
+
+.printer {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 5svh;
+}
+
+/* the paper is only seen above the slot */
+.mouth {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: flex-end;
+  margin: 0 -26px;
+  padding: 0 26px;
+  overflow: clip;
+}
+
+.slot {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  height: 26px;
+  margin: -12px -26px 0;
+  border-radius: 13px;
+  background: var(--ink);
+}
+
+.slip {
+  position: relative;
+  width: 100%;
+  padding: 34px 30px 30px;
+  background: #fff;
+  font: 500 14px/20px var(--mono);
+  transform-origin: 50% 100%;
+  will-change: transform;
+}
+
+/* torn edges, beyond the paper's own box so that nothing is cut again on every frame */
+.slip::before,
+.slip::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 9px;
+  background: conic-gradient(from -45deg at 50% 100%, #fff 90deg, #0000 0) 50% / 18px 9px;
+}
+
+.slip::before {
+  bottom: 100%;
+  scale: 1 -1;
+}
+
+.slip::after {
+  top: 100%;
+}
+
+.shop {
+  font: 34px/44px var(--wide);
+  letter-spacing: -0.04em;
+  text-align: center;
+}
+
+.small {
+  text-align: center;
+  font-size: 13px;
+}
+
+.slip table {
+  width: 100%;
+  margin: 14px 0;
+  border-collapse: collapse;
+  border-block: 2px dashed var(--ink);
+}
+
+.slip th {
+  font-weight: 500;
+  text-align: left;
+}
+
+.slip :is(td, thead th) {
+  text-align: right;
+  white-space: nowrap;
+  padding-left: 14px;
+}
+
+.slip thead th:first-child {
+  padding-left: 8px;
+  text-align: left;
+}
+
+.slip :is(th, td) {
+  padding-block: clamp(4px, 0.75svh, 9px);
+  vertical-align: top;
+}
+
+.slip tbody th {
+  padding-left: 8px;
+}
+
+.slip :is(td, thead th):last-child {
+  padding-right: 8px;
+  font-weight: 800;
+}
+
+.slip tbody tr {
+  transition: background 0.2s ease;
+}
+
+.slip tbody tr:hover {
+  background: var(--lime);
+}
+
+/* where the other one wins, its number is the bold one */
+.slip small {
+  display: block;
+  font-size: 12px;
+}
+
+.slip [data-lost] td:nth-child(2) {
+  font-weight: 800;
+}
+
+.slip [data-lost] td:last-child {
+  font-weight: 500;
+}
+
+.slip [data-lost] small {
+  width: fit-content;
+  padding: 0 6px;
+  background: var(--ink);
+  color: #fff;
+}
+
+.total {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: 0 8px 10px;
+  font: 40px/44px var(--wide);
+  letter-spacing: -0.04em;
+}
+
+.code {
+  display: flex;
+  justify-content: center;
+  height: 44px;
+  margin-top: 14px;
+}
+
+.code i:nth-child(odd) {
+  background: var(--ink);
+}
+
+@media (max-width: 760px) {
+  .bill {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+    padding: 0 28px;
+  }
+
+  .words {
+    position: static;
+    height: auto;
+    padding-top: 110px;
+  }
+
+  .slot {
+    margin: 0 -14px;
+  }
+
+  .slip {
+    padding-inline: 10px;
+    font-size: 12px;
+  }
+
+  .slip :is(td, thead th) {
+    padding-left: 8px;
+  }
+}

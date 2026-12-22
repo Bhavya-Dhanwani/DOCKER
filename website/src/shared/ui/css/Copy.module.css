@@ -1,0 +1,90 @@
+.copy {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  max-width: 100%;
+  height: 50px;
+  padding: 0 7px 0 20px;
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--ink);
+  overflow: hidden;
+  transition: scale 0.3s var(--out);
+}
+
+.copy[data-big] {
+  width: 100%;
+  height: 72px;
+  padding: 0 11px 0 28px;
+}
+
+.copy:active {
+  scale: 0.98;
+}
+
+.code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font: 600 13px var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.copy[data-big] .code {
+  font-size: clamp(12.5px, 1vw, 16px);
+}
+
+.disc {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+}
+
+.copy[data-big] .disc {
+  width: 50px;
+  height: 50px;
+}
+
+/* the lime disc floods the pill */
+.disc::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--lime);
+  transition: scale 0.6s var(--in-out);
+}
+
+.copy:hover .disc::before,
+.copy:focus-visible .disc::before,
+.copy[data-state] .disc::before {
+  scale: 60;
+}
+
+.said {
+  position: absolute;
+  inset: 0 60px 0 0;
+  display: grid;
+  align-items: center;
+  padding-left: 20px;
+  background: var(--lime);
+  translate: 0 100%;
+  transition: translate 0.45s var(--in-out);
+}
+
+.copy[data-big] .said {
+  inset-inline-end: 80px;
+  padding-left: 28px;
+  font-size: 20px;
+}
+
+.copy[data-state] .said {
+  translate: 0 0;
+}

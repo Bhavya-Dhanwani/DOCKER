@@ -1,0 +1,93 @@
+.get {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  height: 64px;
+  padding: 0 28px 0 20px;
+  border-radius: 999px;
+  background: var(--lime);
+  color: var(--ink);
+  font: 20px/1 var(--wide);
+  letter-spacing: -0.03em;
+  white-space: nowrap;
+  transition:
+    background 0.3s ease,
+    scale 0.3s var(--out);
+}
+
+.get:hover,
+.get:focus-visible {
+  background: #fff;
+}
+
+.get:active {
+  scale: 0.97;
+}
+
+.icon {
+  flex: none;
+  overflow: visible;
+}
+
+.get:hover .crate,
+.get:focus-visible .crate {
+  animation: land 0.75s;
+}
+
+.get:hover .tray,
+.get:focus-visible .tray {
+  animation: give 0.75s;
+}
+
+@keyframes land {
+  0% {
+    translate: 0 -46px;
+    rotate: -14deg;
+    animation-timing-function: cubic-bezier(0.55, 0, 1, 0.6);
+  }
+  45% {
+    translate: 0 2px;
+    rotate: 0deg;
+    animation-timing-function: cubic-bezier(0, 0.5, 0.5, 1);
+  }
+  65% {
+    translate: 0 -8px;
+    animation-timing-function: cubic-bezier(0.5, 0, 1, 0.5);
+  }
+  85%,
+  100% {
+    translate: 0 0;
+  }
+}
+
+@keyframes give {
+  44%,
+  70%,
+  100% {
+    translate: 0 0;
+  }
+  54% {
+    translate: 0 4px;
+  }
+}
+
+@media (max-width: 1240px) {
+  .get {
+    gap: 10px;
+    padding: 0 22px 0 16px;
+    font-size: 17px;
+  }
+}
+
+@media (max-width: 400px) {
+  .get {
+    font-size: 15.5px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .get :is(.crate, .tray) {
+    animation: none !important;
+  }
+}

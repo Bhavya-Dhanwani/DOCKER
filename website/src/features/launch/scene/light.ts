@@ -14,9 +14,9 @@ export function studio(canvas: HTMLCanvasElement, alpha = true) {
   const key = new THREE.DirectionalLight('#fff', 2.6);
   key.position.set(-7, 13, 11);
   key.castShadow = true;
-  key.shadow.mapSize.set(2048, 2048);
+  key.shadow.mapSize.set(1024, 1024);
   Object.assign(key.shadow.camera, { left: -13, right: 13, top: 11, bottom: -11, near: 1, far: 44 });
-  key.shadow.radius = 5;
+  key.shadow.radius = 2.5;
   key.shadow.normalBias = 0.04;
   const rim = new THREE.DirectionalLight('#d4ff3f', 1.5);
   rim.position.set(9, 3, -8);

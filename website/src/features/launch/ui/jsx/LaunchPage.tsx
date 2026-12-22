@@ -1,6 +1,6 @@
 import Lenis from 'lenis';
 import { useEffect, useRef, useState } from 'react';
-import { isStill } from '../../../../shared/hooks/motion';
+import { isStill, travel } from '../../../../shared/hooks/motion';
 import { START } from '../../hooks/shell';
 import type { Stage } from '../../scene/stage';
 import AppTour from './AppTour';
@@ -26,7 +26,8 @@ export default function LaunchPage() {
 
   useEffect(() => {
     if (isStill() || !open) return;
-    const lenis = new Lenis({ autoRaf: true, lerp: 0.11, anchors: true });
+    const lenis = new Lenis({ autoRaf: true, lerp: 0.09, anchors: true });
+    lenis.on('scroll', travel);
     return () => lenis.destroy();
   }, [open]);
 

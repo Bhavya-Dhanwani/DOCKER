@@ -17,9 +17,12 @@
 
 .card {
   position: relative;
-  width: calc(38vw + var(--e) * 62vw);
-  height: calc(21.4vw + var(--e) * (min(100svh, 56.25vw) - 21.4vw)); /* never so tall that its sides are cut */
-  border-radius: calc(18px * (1 - var(--e)));
+  /* always its full size, and only scaled: nothing is laid out again on the way */
+  width: 100vw;
+  height: min(100svh, 56.25vw); /* never so tall that its sides are cut */
+  border-radius: calc(47px * (1 - var(--e)));
+  scale: calc(0.38 + var(--e) * 0.62);
+  will-change: scale, rotate;
   rotate: calc(-7deg * (1 - var(--e)));
   overflow: hidden;
 }
@@ -70,8 +73,8 @@
 
 @media (max-width: 760px) {
   .card {
-    width: calc(74vw + var(--e) * 26vw);
-    height: calc(41.6vw + var(--e) * 14.65vw);
+    border-radius: calc(24px * (1 - var(--e)));
+    scale: calc(0.74 + var(--e) * 0.26);
   }
 
   /* the film stays a band here, so the words stay round it */

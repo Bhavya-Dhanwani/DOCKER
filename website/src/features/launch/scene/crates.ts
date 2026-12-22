@@ -84,6 +84,7 @@ export class Crates {
   }
 
   tick(dt: number) {
+    this.box.count = this.slots.count = this.items.findLastIndex((it) => it.live || it.on) + 1; // the rest are not drawn at all
     const ease = 1 - Math.exp(-10 * dt);
     this.items.forEach((it, i) => {
       if (!it.live) return this.put(i, 0, 0, 0, 0);

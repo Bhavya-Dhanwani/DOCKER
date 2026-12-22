@@ -25,7 +25,7 @@ export default function Float({ text, after = 0 }: { text: string; after?: numbe
       // the loader holds the page still while it covers it
       if (document.documentElement.style.overflow !== 'hidden') since += dt;
       const box = push && el.getBoundingClientRect();
-      const em = parseFloat(getComputedStyle(el).fontSize);
+      const em = push ? parseFloat(getComputedStyle(el).fontSize) : 1;
       for (let step = 0; step < 2; step++) {
         const was = letters.map((l) => l.y);
         letters.forEach((l, i) => {

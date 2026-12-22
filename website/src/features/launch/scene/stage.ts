@@ -50,6 +50,10 @@ export class Stage {
   private shine = 9; // seconds since they settled
   private star = new THREE.Mesh(sparkle(), new THREE.MeshBasicMaterial({ color: '#fff', depthTest: false, toneMapped: false }));
   private narrow = false;
+  private sharp = 1.5; // the most pixels drawn per CSS pixel; less on computers that cannot keep up
+  private pace = 16; // how long a frame takes, in ms, smoothed
+  private spots = ['top', 'weight', 'try', 'install'].map((id) => document.getElementById(id)!);
+  private fit: () => void;
   onhover?: (over: boolean) => void;
 
   constructor(private canvas: HTMLCanvasElement, private still: boolean) {
@@ -61,14 +65,15 @@ export class Stage {
     this.star.position.set(-3.1, 0.62, 2.1); // the corner of a lens
     this.star.renderOrder = 9;
     this.whale.shades.add(this.star);
+    this.s.renderer.compile(scene, this.s.camera); // all of it now, behind the loader, not as it scrolls in
     const on = { signal: this.off.signal };
-    const fit = () => {
+    const fit = (this.fit = () => {
       this.narrow = innerWidth < 760;
-      this.s.size(innerWidth, innerHeight, Math.min(devicePixelRatio, this.narrow ? 1.75 : 2));
-      this.sea.uniforms.size.value = Math.min(devicePixelRatio, 2) * (innerHeight / 768);
+      this.s.size(innerWidth, innerHeight, Math.min(devicePixelRatio, this.sharp));
+      this.sea.uniforms.size.value = Math.min(devicePixelRatio, this.sharp) * (innerHeight / 768);
       this.place();
       if (still) this.frame(0);
-    };
+    });
     addEventListener('resize', fit, on);
     addEventListener('pointermove', (e) => this.move(e), { ...on, passive: true });
     addEventListener('pointerdown', (e) => this.down(e), on);
@@ -92,6 +97,10 @@ export class Stage {
   /** The loader has gone: deal with it. */
   wear() {
     this.shades.on = true;
+    if (this.still) return;
+    // queue up behind Lenis, which has just started: it scrolls, then this draws, in the same frame
+    cancelAnimationFrame(this.raf);
+    this.raf = requestAnimationFrame(this.loop);
   }
 
   /** How many containers are on its back in the terminal's section. */
@@ -153,17 +162,25 @@ export class Stage {
   }
 
   private loop = (now: number) => {
-    const dt = Math.min(0.033, (now - this.last) / 1000 || 0.016);
+    const took = now - this.last;
+    const dt = Math.min(0.033, took / 1000 || 0.016);
     this.last = now;
     this.frame(dt);
+    if (this.scene && this.shades.on && took < 200) this.pace += (took - this.pace) * 0.03;
+    if (this.pace > 20.5 && this.sharp > 1) {
+      this.sharp = Math.max(1, this.sharp - 0.25);
+      this.pace = 16;
+      this.fit();
+    }
     this.raf = requestAnimationFrame(this.loop);
   };
 
   /** Which section is on screen, how far it is pushed off it, in screens (up is positive), and how much of its pinned part has gone by. */
   private where() {
-    for (const id of ['top', 'weight', 'try', 'install']) {
-      const r = document.getElementById(id)?.getBoundingClientRect();
-      if (!r || r.top >= innerHeight || r.bottom <= 0) continue;
+    for (const el of this.spots) {
+      const id = el.id;
+      const r = el.getBoundingClientRect();
+      if (r.top >= innerHeight || r.bottom <= 0) continue;
       // where one gives way to another, the one with more of the screen wins
       const seen = Math.min(r.bottom, innerHeight) - Math.max(r.top, 0);
       if (seen < innerHeight * 0.02) continue;

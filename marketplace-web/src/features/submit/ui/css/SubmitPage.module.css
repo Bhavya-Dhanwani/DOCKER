@@ -1,0 +1,8 @@
+.halves { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 48px clamp(40px, 7vw, 110px); }
+.sign { display: grid; justify-items: start; gap: 20px; max-width: 46ch; font-size: 19px; }
+.side { display: grid; align-content: start; justify-items: start; gap: 12px; color: var(--dim); }
+.side h2 { margin-top: 18px; color: var(--paper); font: 19px/1.2 var(--wide); letter-spacing: -0.03em; }
+.side h2:first-child { margin-top: 0; }
+.side ul { display: grid; gap: 8px; margin-top: 6px; }
+.side li { padding-left: 16px; border-left: 2px solid var(--line); }
+@media (max-width: 860px) { .halves { grid-template-columns: 1fr; } }

@@ -1,0 +1,4 @@
+.tabs { display: flex; flex-wrap: wrap; gap: 6px; padding-bottom: 18px; border-bottom: 1px solid var(--line); }
+.tabs button { height: 42px; padding: 0 16px; border-radius: 999px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.tabs button:hover { color: var(--paper); }
+.tabs button[aria-selected='true'] { background: var(--paper); color: var(--ink); }

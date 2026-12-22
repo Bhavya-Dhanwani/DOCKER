@@ -1,0 +1,2 @@
+.notice { display: grid; justify-items: start; gap: 16px; padding: 56px 0; color: var(--dim); }
+.notice h2 { color: var(--paper); font: clamp(22px, 3vw, 32px) / 1.15 var(--wide); letter-spacing: -0.03em; }

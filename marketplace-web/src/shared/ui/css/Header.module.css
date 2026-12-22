@@ -1,0 +1,14 @@
+.header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 32px; padding: 18px var(--edge); border-bottom: 1px solid var(--line); }
+.brand { display: flex; align-items: center; gap: 10px; font: 14px/1 var(--wide); }
+.brand img { height: auto; }
+.nav { display: flex; gap: 22px; margin-right: auto; }
+.nav a { padding: 6px 0; border-bottom: 2px solid transparent; color: var(--dim); transition: color 0.2s; }
+.nav a:hover { color: var(--paper); }
+.nav a[aria-current] { border-color: var(--lime); color: var(--paper); }
+.you { display: flex; align-items: center; gap: 12px; }
+.you[data-wait] { visibility: hidden; }
+.you img { border-radius: 50%; }
+@media (max-width: 720px) {
+  .nav { order: 3; width: 100%; gap: 20px; }
+  .you { margin-left: auto; }
+}

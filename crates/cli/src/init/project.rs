@@ -133,6 +133,11 @@ pub fn env(dir: &Path, src: &[File]) -> Env {
         }
     }
     for f in src {
+        // const { DB_HOST: host, DB_USER = "x" } = process.env
+        for part in f.text.split("} = process.env").collect::<Vec<_>>().split_last().map_or(&[][..], |(_, before)| before) {
+            let inner = part.rsplit('{').next().unwrap_or("");
+            e.names.extend(inner.split([',', '\n']).map(|n| ident(n.trim())).filter(|n| n.len() > 1 && !n.chars().any(|c| c.is_ascii_lowercase())).map(String::from));
+        }
         for pat in ["process.env.", "import.meta.env.", "Bun.env.", "$_ENV['", "$_ENV[\"", "$_SERVER['", "process.env['", "process.env[\"", "os.environ['", "os.environ[\"", "os.environ.get('", "os.environ.get(\"", "environ.get('", "environ.get(\"", "getenv('", "getenv(\"", "Getenv(\"", "LookupEnv(\"", "env::var(\"", "env('", "env(\"", "config('", "config(\"", "GetEnvironmentVariable(\"", "get_env(\"", "fetch_env!(\"", "Deno.env.get(\"", "Platform.environment['", "Environment.get(\"", "ENV['", "ENV[\"", "ENV.fetch('", "ENV.fetch(\""] {
             e.names.extend(after(&f.text, pat).map(ident).filter(|n| n.len() > 1 && !n.chars().any(|c| c.is_ascii_lowercase())).map(String::from));
         }
@@ -338,4 +343,14 @@ mod tests {
         assert_eq!(value("server.port=9090\n", "server.port").as_deref(), Some("9090"));
         assert_eq!(quoted(" '/api': {"), Some("/api"));
     }
+}
+
+/// `dir` is a member of an npm, yarn or pnpm workspace further up: that top folder, which has the lock file.
+pub fn workspace_top(dir: &Path) -> Option<PathBuf> {
+    let locks = ["package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb"];
+    if !dir.join("package.json").is_file() || dir.join(".git").exists() || locks.iter().any(|l| dir.join(l).is_file()) {
+        return None;
+    }
+    let top = dir.ancestors().skip(1).take(4).find(|up| up.join("pnpm-workspace.yaml").is_file() || read(&up.join("package.json")).is_some_and(|t| t.contains("\"workspaces\"")))?;
+    Some(top.into())
 }

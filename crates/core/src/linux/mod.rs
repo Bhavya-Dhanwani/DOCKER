@@ -156,13 +156,11 @@ fn plan(cfg: &Config) -> Result<Plan> {
         return Err(Error::Usage(format!("image {} has no default command; pass one", meta.name)));
     }
     let workdir = cfg.workdir.clone().unwrap_or_else(|| if meta.working_dir.is_empty() { "/".into() } else { meta.working_dir.clone() });
-    let mut volumes = resolve_volumes(cfg)?;
-    // `VOLUME /x` in the image: an anonymous volume (seeded from the image's content) unless -v already covers the path
-    for path in &meta.volumes {
-        if !volumes.iter().any(|v| v.container.trim_end_matches('/') == path.trim_end_matches('/')) {
-            let dir = crate::volumes::ensure(&registry::new_id())?;
-            build::seed_volume(&layers, path, &dir);
-            volumes.push(Volume { host: dir.to_string_lossy().into_owned(), container: path.clone(), ro: false });
+    let volumes = resolve_volumes(cfg)?;
+    // an empty volume starts with what the image has at that path, as in Docker
+    for (v, dir) in cfg.volumes.iter().zip(&volumes).filter(|(v, _)| v.is_named()) {
+        if fs::read_dir(&dir.host).is_ok_and(|mut d| d.next().is_none()) {
+            build::seed_volume(&layers, &v.container, Path::new(&dir.host));
         }
     }
     Ok(Plan {
@@ -213,10 +211,28 @@ fn detach(id: &str) -> Result<Option<OwnedFd>> {
     }
 }
 
+/// `VOLUME /x` in the image: an anonymous volume, unless -v already covers the path. It becomes part of the container's
+/// settings, so that a later start finds the same data and `--rm` removes it.
+fn with_image_volumes(cfg: &Config) -> Result<Config> {
+    let mut cfg = cfg.clone();
+    if Path::new(&cfg.target).is_dir() {
+        return Ok(cfg);
+    }
+    let store = Store::open(registry::data_dir().join("store"));
+    let meta = store.get(&Reference::parse(&cfg.target).map_err(img)?).map_err(img)?;
+    for path in meta.map(|m| m.volumes).unwrap_or_default() {
+        if !cfg.volumes.iter().any(|v| v.container.trim_end_matches('/') == path.trim_end_matches('/')) {
+            cfg.volumes.push(Volume { host: crate::cli::new_anon_volume_name(), container: path, ro: false });
+        }
+    }
+    Ok(cfg)
+}
+
 /// Run the command in fresh pid/mount/uts/ipc/net namespaces. Returns its exit code.
 pub fn run(cfg: &Config) -> Result<i32> {
-    let plan = plan(cfg)?;
-    run_with_plan(cfg, plan)
+    let cfg = with_image_volumes(cfg)?;
+    let plan = plan(&cfg)?;
+    run_with_plan(&cfg, plan)
 }
 
 /// One build step (`RUN`): run `cmd` over `layers`, collecting every change in the `upper` directory.

@@ -1,0 +1,8 @@
+.wrap { position: relative; }
+.like { display: flex; align-items: center; gap: 8px; min-width: 68px; height: 40px; padding: 0 14px; border: 1px solid var(--line); border-radius: 999px; font-variant-numeric: tabular-nums; transition: border-color 0.2s, background 0.2s, color 0.2s; }
+.like:disabled { opacity: 1; }
+.like svg { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.like:hover { border-color: var(--paper); }
+.like[aria-pressed='true'] { border-color: var(--lime); color: var(--lime); }
+.like[aria-pressed='true'] svg { fill: currentColor; }
+.problem { position: absolute; z-index: 2; top: calc(100% + 6px); right: 0; width: 240px; padding: 10px 12px; border: 1px solid var(--red); border-radius: 10px; background: var(--night); font-size: 15px; }

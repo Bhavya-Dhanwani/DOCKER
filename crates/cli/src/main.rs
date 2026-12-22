@@ -14,6 +14,7 @@ mod kubernetes;
 mod lifecycle;
 mod mirror;
 mod swarm;
+mod try_it;
 mod udp_tunnel;
 mod vm;
 
@@ -139,6 +140,19 @@ fn run(mut args: Vec<String>) -> ExitCode {
     // your own image list is a file on this computer: never forwarded into the VM
     if args.first().is_some_and(|a| a == "catalog") {
         return match catalog::run(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("docker: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    // runs a GitHub repository or an app of the marketplace: downloads it here, then calls `docker compose`
+    if args.first().is_some_and(|a| a == "try") {
+        if args.iter().any(|a| a == "--help" || a == "-h") {
+            args = vec!["try".into(), "help".into()];
+        }
+        return match try_it::run(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("docker: {e}");

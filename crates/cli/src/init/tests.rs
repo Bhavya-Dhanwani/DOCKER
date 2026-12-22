@@ -22,7 +22,11 @@ fn make(name: &str, files: &[(&str, &str)]) -> Dir {
 
 /// Every Dockerfile must parse with our own builder and the compose file must be YAML.
 fn go(d: &Dir) -> (BTreeMap<String, String>, Vec<String>) {
-    let p = plan(&d.0.join("shop"), &mut Versions::for_tests()).unwrap();
+    go_as(d, false)
+}
+
+fn go_as(d: &Dir, separate: bool) -> (BTreeMap<String, String>, Vec<String>) {
+    let p = plan(&d.0.join("shop"), &mut Versions::for_tests(), separate).unwrap();
     for (path, text) in &p.files {
         assert!(!text.contains("@PROXY@") && !text.contains("@PORT@") && !text.contains("@SERVICE@"), "{path}\n{text}");
         if path.ends_with("Dockerfile") {
@@ -59,7 +63,15 @@ fn mern() {
             ("server/.env", "MONGO_URI=mongodb://127.0.0.1:27017/shopdb\nJWT_SECRET=topsecret\nNODE_ENV=development\n"),
         ],
     );
-    let (f, notes) = go(&d);
+    // one image: the pages go into the server's public folder, and the browser asks the address it came from
+    let (f, _) = go(&d);
+    assert_eq!(f.keys().collect::<Vec<_>>(), [".dockerignore", "Dockerfile", "compose.yaml"]);
+    has(&f["Dockerfile"], &["COPY client/package.json client/package-lock.json ./", "ARG VITE_API_URL=/api\n", "COPY server/ .", "COPY --from=frontend --chown=node:node /app/dist /app/public", "--require /serve-frontend.cjs", r#"CMD ["node", "server.js"]"#]);
+    has(&f["compose.yaml"], &["\"5000:5000\"", "${VITE_API_URL:-/api}", "./server/.env", "mongodb://mongo:27017/shopdb"]);
+    assert!(!f["compose.yaml"].contains("5173") && !f["Dockerfile"].contains("nginx"));
+    assert!(!f.values().any(|t| t.contains("topsecret")), "a secret was copied");
+
+    let (f, notes) = go_as(&d, true);
     assert_eq!(f.len(), 5, "{:?}", f.keys()); // two images, two ignore files, one compose
     has(&f["client/Dockerfile"], &["npm ci", "ARG VITE_API_URL", "FROM nginx:", "try_files $uri $uri/ /index.html", "location /api {", "proxy_pass http://server:5000;", "location /socket.io {"]);
     // 18 is out of support, and 22 soon
@@ -79,7 +91,7 @@ fn remote_database_and_no_program() {
     assert!(notes.iter().any(|n| n.contains("c0.abc.mongodb.net")));
     has(&f["Dockerfile"], &["EXPOSE 4000", "npm install"]);
     let d = make("empty", &[("notes.txt", "x")]);
-    assert!(plan(&d.0.join("shop"), &mut Versions::for_tests()).is_err());
+    assert!(plan(&d.0.join("shop"), &mut Versions::for_tests(), true).is_err());
 }
 
 #[test]
@@ -190,5 +202,51 @@ fn less_common_languages() {
     let d = make("blazor", &[("Web.csproj", "<Project Sdk=\"Microsoft.NET.Sdk.BlazorWebAssembly\"><TargetFramework>net10.0</TargetFramework></Project>")]);
     has(&go(&d).0["Dockerfile"], &["COPY --from=build /out/wwwroot /usr/share/nginx/html"]);
     let d = make("flutter", &[("pubspec.yaml", "dependencies:\n  flutter:\n    sdk: flutter"), ("lib/main.dart", "")]);
-    assert!(plan(&d.0.join("shop"), &mut Versions::for_tests()).is_err());
+    assert!(plan(&d.0.join("shop"), &mut Versions::for_tests(), true).is_err());
+}
+
+#[test]
+fn a_server_that_already_hands_out_its_frontend() {
+    let web = [("frontend/package.json", r#"{"scripts":{"build":"vite build"},"dependencies":{"react":"19"},"devDependencies":{"vite":"7"}}"#), ("frontend/index.html", "")];
+    let server = "const __dirname = path.resolve();\napp.use(express.static(path.join(__dirname, '/frontend/dist')));\napp.get('*', (q, r) => r.sendFile(path.resolve(__dirname, 'frontend', 'dist', 'index.html')));\napp.listen(5001)";
+    let top = ("package.json", r#"{"scripts":{"build":"npm run build --prefix frontend","start":"node backend/server.js"},"dependencies":{"express":"4"}}"#);
+    let (f, _) = go(&make("tutorial", &[&web[..], &[top, ("backend/server.js", server)]].concat()));
+    has(&f["Dockerfile"], &["RUN rm -rf frontend\n", "/app/dist /app/frontend/dist\n", r#"CMD ["node", "backend/server.js"]"#]);
+    assert!(!f["Dockerfile"].contains("serve-frontend"), "its own code does that");
+
+    // a server in another language, or two servers: an image each
+    let (f, _) = go(&make("flask-react", &[&web[..], &[("api/requirements.txt", "Flask\n"), ("api/app.py", "app = Flask(__name__)")]].concat()));
+    assert!(f.contains_key("frontend/Dockerfile") && f.contains_key("api/Dockerfile"));
+    let api = r#"{"scripts":{"start":"node index.js"},"dependencies":{"express":"5"}}"#;
+    let (f, _) = go(&make("two-servers", &[&web[..], &[("a/package.json", api), ("a/index.js", "app.listen(1000)"), ("b/package.json", api), ("b/index.js", "app.listen(2000)")]].concat()));
+    assert!(["a/Dockerfile", "b/Dockerfile", "frontend/Dockerfile"].iter().all(|k| f.contains_key(*k)));
+}
+
+#[test]
+fn where_a_server_looks_for_pages() {
+    let at = |path: &str, code: &str| {
+        let p = onebox::pages(&[project::File { path: path.into(), text: code.into() }], "/app");
+        (p.dirs, p.fallback)
+    };
+    assert_eq!(at("src/index.js", "app.use(express.static(path.join(__dirname, '../public')))"), (vec!["/app/public".into()], false));
+    assert_eq!(at("index.js", "app.use(express.static('build')); res.sendFile('index.html', { root })"), (vec!["/app/build".into()], true));
+    assert_eq!(at("index.js", "const dir = path.join(__dirname, 'dist');\nexpress.static(dir)").0, ["/app/dist"]);
+    assert!(at("index.js", "express.static(process.env.DIR)").0.is_empty());
+}
+
+#[test]
+fn started_inside_a_part() {
+    let d = make("inside", &[("package.json", r#"{"workspaces":["apps/*"]}"#), ("apps/api/package.json", "{}"), ("client/package.json", "{}"), ("client/package-lock.json", "{}"), ("server/package.json", "{}")]);
+    let top = d.0.join("shop");
+    assert_eq!(project::workspace_top(&top.join("apps/api")), Some(top.clone()));
+    assert_eq!(project::workspace_top(&top.join("client")), None, "it has a lock file of its own");
+    assert_eq!(other_half(&top.join("client")).as_deref(), Some("server"));
+}
+
+#[test]
+fn settings_taken_out_of_process_env_and_a_database_port() {
+    let code = "const {\n  MYSQL_HOST: HOST,\n  MYSQL_USER: USER,\n  MYSQL_PASSWORD = 'x', other\n} = process.env;\npool({ port: 3306 });\napp.listen(3000)";
+    let (f, _) = go(&make("todo", &[("package.json", r#"{"scripts":{"start":"node index.js"},"dependencies":{"express":"5","mysql2":"3"}}"#), ("index.js", code)]));
+    let c = &f["compose.yaml"];
+    assert!(c.contains("\"3000:3000\"") && c.contains("MYSQL_HOST: \"mysql\"") && c.contains("MYSQL_USER: \"app\""), "{c}");
 }

@@ -608,6 +608,8 @@ fn init(d: &Driver, use_existing: bool, dry: bool) -> Res {
     }
     drop(lock); // vm_version takes it again
     if !dry {
+        // the steps above may have started a stopped VM: later commands find it running and would not look
+        resume(d);
         println!("engine: {}", vm_version().unwrap_or_else(|| "installed, but not answering yet".into()));
         println!("Done. Try: docker pull alpine && docker run alpine echo hello");
     }

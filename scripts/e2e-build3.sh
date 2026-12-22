@@ -180,6 +180,14 @@ img=$RUST_DOCKER_HOME/store/images/vol_latest.json
 check "VOLUME and STOPSIGNAL are in the image metadata" sh -c "grep -q '/data' $img && grep -q '/third' $img && grep -q SIGUSR1 $img"
 check "the anonymous volume is seeded with the image's content" eq "$(run vol cat /data/seed)" seed
 check "VOLUME paths exist and are writable" eq "$(run vol sh -c 'echo w > /other/f && cat /other/f')" w
+vols() { $D volume ls | grep -c anon-; }
+before=$(vols)
+$D run --rm vol true; check "--rm removes the volumes the image asked for" eq "$(vols)" "$before"
+$D run -d --name keep vol sleep 60 >/dev/null; $D exec keep sh -c 'echo kept > /data/x'; $D stop -t 1 keep >/dev/null; $D start keep >/dev/null
+check "a VOLUME keeps its data over stop and start" eq "$($D exec keep cat /data/x)" kept
+$D rm -f keep >/dev/null
+check "a new named volume starts with the image's files" eq "$($D run --rm -v fresh:/etc vol test -s /etc/passwd && echo yes)" yes
+$D volume rm fresh >/dev/null
 before=$($D volume ls 2>/dev/null | wc -l)
 run vol true
 check "each run creates an anonymous volume" test "$($D volume ls 2>/dev/null | wc -l)" -gt "$before"

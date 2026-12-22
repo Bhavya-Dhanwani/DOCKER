@@ -1,0 +1,4 @@
+.footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px 48px; padding: 28px var(--edge); border-top: 1px solid var(--line); color: var(--dim); font-size: 16px; }
+.footer p { max-width: 62ch; }
+.footer nav { display: flex; flex-wrap: wrap; gap: 8px 24px; }
+.footer a:hover { color: var(--paper); }

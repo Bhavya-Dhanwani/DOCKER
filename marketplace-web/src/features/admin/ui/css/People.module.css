@@ -1,0 +1,7 @@
+.person { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 16px 0; border-bottom: 1px solid var(--line); }
+.person img { border-radius: 50%; }
+.words { margin-right: auto; }
+.words a { font: 17px/1.2 var(--wide); letter-spacing: -0.03em; }
+.words a:hover { color: var(--lime); }
+.words p { color: var(--dim); }
+.buttons { display: flex; flex-wrap: wrap; gap: 8px; }

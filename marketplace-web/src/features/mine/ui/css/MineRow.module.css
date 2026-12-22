@@ -1,0 +1,5 @@
+.row { display: grid; gap: 28px; padding: 24px 0; border-top: 1px solid var(--line); }
+.top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px 32px; }
+.top h2 { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font: 23px/1.2 var(--wide); letter-spacing: -0.035em; overflow-wrap: anywhere; }
+.top p { max-width: 60ch; margin-top: 6px; color: var(--dim); }
+.buttons { display: flex; flex-wrap: wrap; gap: 8px; }

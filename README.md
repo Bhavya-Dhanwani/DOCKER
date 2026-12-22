@@ -379,11 +379,43 @@ docker init                     # writes Dockerfile(s), compose.yaml and .docker
 docker compose up --build -d    # builds and starts everything
 ```
 
-It reads the whole project, so a MERN app gets one image for the client, one for the server and a MongoDB, connected to each other.
+It reads the whole project. A MERN app (a frontend and an Express or NestJS server) becomes **one image**: the frontend is built, the result goes into the server's `public` folder, and the server hands out both the pages and the API on one address. MongoDB runs next to it.
+
+```sh
+docker init                     # one Dockerfile: the frontend inside the server
+docker init --separate          # a Dockerfile each: the frontend on nginx, the server on its own
+```
+
+- **If your server already hands out a folder** (`express.static("../client/dist")`, ...), the pages go exactly there. If it does not, a small file in the image does it; your code is not changed
+- **An image each** is still what you get with two servers, a server in another language, Fastify, Koa or Bun, or a frontend that runs a server of its own (Next.js, Nuxt)
+- **Where you run it matters.** In the top folder it takes the whole project. Inside a member of an npm, yarn or pnpm workspace it goes up to the top folder, because the lock file is there. Inside a `client/` or `server/` folder of its own it writes the files for that part only, and says so
+
+**Languages and frameworks it knows**
+
+| Language | Frameworks and tools |
+|---|---|
+| **Node.js** (JavaScript, TypeScript) | Express, NestJS, Fastify, Koa, Hono, Next.js, Nuxt, React, Vue, Svelte, Angular, Astro, Vite; npm, yarn, pnpm, bun; workspaces |
+| **Deno** | `deno.json` projects |
+| **PHP** | plain PHP, Laravel, Symfony, Slim, WordPress |
+| **Python** | Django, Flask, FastAPI, Streamlit, Gradio; pip, poetry, uv, pipenv |
+| **Go** | any `main` package |
+| **Rust** | single programs and workspaces |
+| **Java, Kotlin** | Spring Boot, Quarkus, Tomcat; Maven, Gradle, several modules, or no build tool |
+| **Scala** | sbt |
+| **.NET** (C#, F#) | ASP.NET Core, Blazor |
+| **Ruby** | Rails, Sinatra |
+| **Elixir** | Phoenix, plain Mix projects |
+| **Dart, Swift** | servers and command-line programs |
+| **C, C++** | CMake, Make, or plain source files |
+| **HTML** | plain pages, on nginx |
+
+Databases: MongoDB, PostgreSQL, MySQL and Redis are added when the project uses them.
+
+A sample in each of these languages was built and run. Not built for real yet: Symfony, WordPress, Gradio, pipenv and Yarn 2 or later. Libraries, phone apps (Android, Flutter) and other languages have nothing it can start, and it says so.
 
 | It looks at | And decides |
 |---|---|
-| **Languages:** Node.js (Express, NestJS, Next.js, Nuxt, React, Vue, Angular, Vite, npm/yarn/pnpm/bun, workspaces), Deno, PHP (plain, Laravel, Symfony, WordPress), Python (Django, Flask, FastAPI, Streamlit, Gradio), Go, Rust (also workspaces), Java and Kotlin (Spring Boot, Quarkus, Tomcat, Maven, Gradle, several modules, or no build tool), Scala, .NET (also Blazor), Ruby (Rails, Sinatra), Elixir (Phoenix), Dart, Swift, C, C++, plain HTML | how each part is built and started |
+| **Files:** `package.json`, `composer.json`, `go.mod`, `pom.xml`, `requirements.txt`, ... | the language and framework, and how each part is built and started |
 | **Version:** what the project asks for (`.nvmrc`, `engines`, `composer.json`, `go.mod`, ...), else what this computer has (`node --version`, ...), else the newest long-term version | the image version. One that is out of support is replaced by a supported one, and it says so |
 | **Safety:** support dates from [endoflife.date](https://endoflife.date), known vulnerabilities from [osv.dev](https://osv.dev) | the supported version with the fewest open vulnerabilities. It also tells you when the version on your own computer has some |
 | **Code and `.env`:** ports, database addresses, `VITE_...` variables, the development proxy | ports, databases with volumes and healthchecks, and the variables that connect them. A database elsewhere (Atlas, RDS) is left alone |
@@ -391,7 +423,7 @@ It reads the whole project, so a MERN app gets one image for the client, one for
 - `.env` files and keys never go into an image or into `compose.yaml`; compose passes `.env` to the container when it starts
 - Files that are already there are kept. `--force` replaces them, `--dry-run` only prints, `--offline` skips the internet checks
 - Only the name and version of a language or database are sent to those two sites, nothing about your project. The packages your project uses are not checked: run `npm audit`, `composer audit` or `pip-audit` for that. MySQL, Rust, Bun, Dart, Swift, C and C++ have no data there and are shown as "not checked"
-- Read **Good to know** at the end of its output: it names what it could not do for you, such as a database address written into the code. Libraries, phone apps (Android, Flutter) and languages not listed here have nothing it can start, and it says so
+- Read **Good to know** at the end of its output: it names what it could not do for you, such as a database address written into the code.
 
 ```sh
 docker compose up -d            # start everything in docker-compose.yml
@@ -401,6 +433,36 @@ docker compose down             # add -v to also remove volumes
 ```
 
 Database data in named volumes survives `down` and `up`.
+
+#### Run any project with one command: `docker try`
+
+Nothing to clone, nothing to install. Give it a GitHub link, or a name from the [marketplace](marketplace/README.md):
+
+```sh
+docker try                                  # the apps in the marketplace
+docker try aws                              # practise AWS on your PC: S3, DynamoDB, SQS, without an account
+docker try n8n
+docker try docker/welcome-to-docker         # any public GitHub repository
+docker try https://github.com/docker/awesome-compose/tree/master/react-express-mongodb   # one folder of it
+```
+
+It downloads the project, starts it, waits until it answers and opens it in the browser. **Ctrl+C stops it and deletes it with its data.**
+
+| You want to | Do this |
+|---|---|
+| Keep it running, with its data | `docker try n8n -d` |
+| See, stop or delete what you kept | `docker try ls`, `docker try stop n8n`, `docker try rm n8n` |
+| Give it a setting | `docker try owner/repo -e API_KEY=abc` |
+| Say which port it uses | `docker try owner/repo -p 3000` |
+| Use its Kubernetes files | `docker try owner/repo --k8s` |
+
+**How it starts a repository:** with its compose file, else its Dockerfile, else its Kubernetes files. With none of these, it writes the Docker files itself, as `docker init` does.
+
+**Is that safe?** It is still other people's code, and nobody checks what is added to the marketplace, so only run what you would trust on your PC. A project gets its own network, its ports are open to your computer only, and it does not see your files or your environment variables. When it asks for more (your folders, `docker.sock`, privileged mode), `docker try` lists what it wants and stops, unless you add `--trust`.
+
+**Add your project:** run `docker try add` in its folder. It opens the [marketplace site](https://marketplace.sastadocker.bhavyadhanwani.dev) with everything filled in, and the project is listed at once. [How it works](marketplace/README.md)
+
+**Not supported:** private repositories, Helm charts and git submodules.
 
 ### 6. Desktop app
 

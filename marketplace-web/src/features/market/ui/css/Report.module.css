@@ -1,0 +1,3 @@
+.report { display: grid; justify-items: start; gap: 8px; max-width: 620px; padding: 28px 0; border-top: 1px solid var(--line); }
+.report > label { width: 100%; }
+.buttons { display: flex; gap: 8px; }

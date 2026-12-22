@@ -2,7 +2,7 @@ use crate::error::{Error, Result};
 use docker_image::Health;
 use serde::{Deserialize, Serialize};
 
-pub const INIT_USAGE: &str = "usage: docker init [folder] [--force] [--dry-run] [--offline]";
+pub const INIT_USAGE: &str = "usage: docker init [folder] [--separate] [--force] [--dry-run] [--offline]";
 
 pub const USAGE: &str = "\
 usage:
@@ -28,7 +28,9 @@ usage:
   docker daemon [--host unix:///path | tcp://127.0.0.1:2375]     serve the Docker Engine API
   docker system df
   docker container prune     remove all exited containers
-  docker init [folder] [--force] [--dry-run] [--offline]     look at a project and write its Dockerfile(s), compose.yaml and .dockerignore
+  docker init [folder] [--separate] [--force] [--dry-run] [--offline]     look at a project and write its Dockerfile(s), compose.yaml and .dockerignore
+                                  (a frontend and its Express server share one image; --separate gives each its own)
+  docker try [<app> | <GitHub link>] [-d] [-p <port>] [-e K=V]     run an app of the marketplace, or any repository, without cloning it (`docker try help`)
   docker build -t <name[:tag]> [-f <Dockerfile>] [--build-arg K=V] [--target <stage>] [--no-cache] <context>
   docker buildx build --platform linux/amd64,linux/arm64 --push -t <name[:tag]> <context>   one tag for several CPUs
   docker pull [--platform os/arch] <image[:tag]|image@sha256:digest>

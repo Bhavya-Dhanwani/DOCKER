@@ -106,6 +106,7 @@ pub(super) fn up(p: &mut Project, o: &UpOpts) -> Res<i32> {
     }
     for name in &order {
         let pl = &plans[name];
+        let mut cfg = pl.cfg.clone();
         if !o.no_build {
             ensure_image(&store, pl, o.build)?;
         }
@@ -122,13 +123,19 @@ pub(super) fn up(p: &mut Project, o: &UpOpts) -> Res<i32> {
             }
             stop_entry(&old, 10);
             registry::delete(&old.id);
+            // the new container goes on with the data of the old one, as in Docker
+            for v in anonymous(&old) {
+                if !cfg.volumes.iter().any(|x| x.container == v.container) {
+                    cfg.volumes.push(v);
+                }
+            }
         }
         if o.no_start {
-            let e = registry::create(&pl.cfg)?;
+            let e = registry::create(&cfg)?;
             println!("Container {} created: {}", pl.container, e.id);
         } else {
             print!("Container {} started: ", pl.container);
-            platform::run(&pl.cfg)?;
+            platform::run(&cfg)?;
         }
     }
     if o.wait && !o.no_start {
@@ -170,6 +177,12 @@ pub(super) fn up(p: &mut Project, o: &UpOpts) -> Res<i32> {
     Ok(0)
 }
 
+/// The volumes a container got because its image declares them.
+fn anonymous(e: &registry::Entry) -> impl Iterator<Item = docker_core::cli::Volume> {
+    let all = e.config.as_ref().map(|c| c.volumes.clone()).unwrap_or_default();
+    all.into_iter().filter(|v| volumes::is_anonymous(&v.host))
+}
+
 fn down(p: &mut Project, f: &extra::Flags) -> Res<i32> {
     let secs = f.get(&["t", "timeout"]).and_then(|t| t.parse().ok()).unwrap_or(10);
     let plans = plans(p).ok();
@@ -186,6 +199,10 @@ fn down(p: &mut Project, f: &extra::Flags) -> Res<i32> {
         stop_entry(&e, secs);
         let _ = commands::rm(true, &e.id);
         println!("Container {} removed", e.label());
+        // the ones its image asked for
+        if f.has(&["v", "volumes"]) {
+            anonymous(&e).for_each(|v| drop(volumes::remove(&v.host)));
+        }
     }
     for n in networks::list().into_iter().filter(|n| n.starts_with(&format!("{}_", p.name))) {
         if networks::remove(&n).is_ok() {

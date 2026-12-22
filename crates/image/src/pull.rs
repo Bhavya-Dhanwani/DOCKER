@@ -89,7 +89,7 @@ pub fn pull_into(store: &Store, r: &Reference, platform: Option<&str>, save_as: 
         (m, manifest_digest) = client.manifest(&digest)?;
     }
     let cfg = m.config.as_ref().ok_or_else(|| err("manifest has no config"))?;
-    let cfg_path = store.tmp_dir().join("config.json");
+    let cfg_path = crate::http::scratch(&store.tmp_dir(), "config"); // another pull may be running
     client.blob(&cfg.digest, &cfg_path)?;
     let cfg_bytes = fs::read(&cfg_path)?;
     let _ = fs::remove_file(&cfg_path);

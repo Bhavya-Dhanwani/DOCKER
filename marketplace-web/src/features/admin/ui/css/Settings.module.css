@@ -1,0 +1,4 @@
+.setting { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px 32px; padding: 26px 0; border-bottom: 1px solid var(--line); }
+.setting h2 { font: 21px/1.2 var(--wide); letter-spacing: -0.03em; }
+.setting p { margin-top: 6px; color: var(--dim); }
+.setting .done { color: var(--lime); }

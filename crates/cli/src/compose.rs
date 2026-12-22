@@ -21,6 +21,9 @@ use std::{
 
 #[path = "compose_more.rs"]
 mod more;
+#[path = "compose_try.rs"]
+mod sandbox;
+pub use sandbox::{missing_env_files, only_databases, sandbox, Wishes};
 
 type Res<T = ()> = Result<T, Box<dyn Error>>;
 
@@ -412,12 +415,14 @@ fn plan(p: &Project, name: &str, s: &Service) -> Res<Plan> {
     }
     .unwrap_or_else(|| net_of("default"));
 
+    let aliases = s.networks.as_ref().and_then(Value::as_mapping).into_iter().flat_map(|m| m.values()).filter_map(|n| n.get("aliases")).flat_map(string_list);
+
     let mut cfg = Config {
         detach: true,
         name: Some(container_name(p, name, s)),
         network: Some(Network::Bridge),
         network_name: Some(network),
-        aliases: vec![name.to_string()],
+        aliases: std::iter::once(name.to_string()).chain(aliases).collect(),
         cap_add: s.cap_add.clone(),
         cap_drop: s.cap_drop.clone(),
         security_opt: security_opts(name, &s.security_opt),
@@ -562,6 +567,7 @@ fn plan(p: &Project, name: &str, s: &Service) -> Res<Plan> {
                 tag: format!("{}-{name}", p.name),
                 file: dockerfile.map(|d| ctx.join(d).to_string_lossy().into_owned()),
                 args,
+                target: b.get("target").and_then(scalar),
                 context: ctx.to_string_lossy().into_owned(),
                 ..BuildArgs::default()
             })
@@ -879,12 +885,12 @@ volumes: {data: {}}
 
     #[test]
     fn build_entrypoint_and_shell_style_values() {
-        let y = "services:\n  app:\n    build: {context: ./app, dockerfile: Df, args: {V: \"2\"}}\n    entrypoint: [\"/bin/sh\", \"-c\"]\n    command: echo hi\n    healthcheck: {test: \"true\"}\n";
+        let y = "services:\n  app:\n    build: {context: ./app, dockerfile: Df, target: dev, args: {V: \"2\"}}\n    entrypoint: [\"/bin/sh\", \"-c\"]\n    command: echo hi\n    healthcheck: {test: \"true\"}\n";
         let p = one(y, "app");
         let b = p.build.as_ref().unwrap();
         assert_eq!((b.tag.as_str(), b.args.as_slice()), ("demo-app", [("V".to_string(), "2".to_string())].as_slice()));
         assert!(b.context.ends_with("app") && b.file.as_ref().unwrap().ends_with("Df"));
-        assert_eq!(p.cfg.target, "demo-app");
+        assert_eq!((p.cfg.target.as_str(), b.target.as_deref()), ("demo-app", Some("dev")));
         assert_eq!(p.cfg.entrypoint.as_deref(), Some("/bin/sh"));
         assert_eq!(p.cfg.cmd, ["-c", "echo", "hi"], "the rest of the entrypoint list leads the command");
         assert_eq!(p.cfg.health.as_ref().unwrap().test, ["/bin/sh", "-c", "true"]);

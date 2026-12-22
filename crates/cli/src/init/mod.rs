@@ -1,5 +1,6 @@
 //! `docker init`: read a project and write its Dockerfile(s), compose.yaml and .dockerignore.
 mod more;
+mod onebox;
 mod project;
 mod stacks;
 mod versions;
@@ -162,15 +163,18 @@ struct Plan {
     notes: Vec<String>,
 }
 
-fn plan(root: &Path, versions: &mut Versions) -> Res<Plan> {
+fn plan(root: &Path, versions: &mut Versions, separate: bool) -> Res<Plan> {
     let mut services = detect(root, versions);
+    if !separate {
+        onebox::combine(root, &mut services);
+    }
     if services.is_empty() {
         return Err(format!("no program found in {}. `docker init` knows Node.js, Deno, PHP, Python, Go, Rust, Java, Kotlin, Scala, .NET, Ruby, Elixir, Dart, Swift, C, C++ and plain HTML. A library, a phone app or another language has nothing it can start", root.display()).into());
     }
     let project = root.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or("app".into());
     let mut names: Vec<String> = vec![];
     for s in &services {
-        names.push(service_name(&s.dir, root, &names));
+        names.push(service_name(if s.combined { root } else { &s.dir }, root, &names));
     }
     // two programs cannot share a port on this computer
     let mut seen: Vec<u16> = vec![];
@@ -228,15 +232,18 @@ fn plan(root: &Path, versions: &mut Versions) -> Res<Plan> {
 
     // --- compose.yaml
     let backend = services.iter().zip(&names).find(|(s, _)| !s.is_static && s.port.is_some()).map(|(s, n)| (n.clone(), s.port.unwrap_or(80)));
+    // the top folder can hold one Dockerfile
+    let shared_top = services.iter().any(|s| !s.combined && s.dir == root);
     let mut files = vec![];
     let mut parts = vec![];
     let mut y = String::from("# Made by `docker init`. Start everything: docker compose up --build -d\nservices:\n");
     for ((s, name), mine) in services.iter_mut().zip(&names).zip(&wanted) {
         let rel = slashes(s.dir.strip_prefix(root).unwrap_or(&s.dir));
         let here = if rel.is_empty() { ".".to_string() } else { format!("./{rel}") };
-        let file = if rel.is_empty() { "Dockerfile".to_string() } else { format!("{rel}/Dockerfile") };
+        let top = rel.is_empty() || (s.combined && !shared_top);
+        let file = if top { "Dockerfile".to_string() } else { format!("{rel}/Dockerfile") };
         y += &format!("  {name}:\n    build:\n      context: {}\n", q(if s.whole_project { "." } else { &here }));
-        if s.whole_project && !rel.is_empty() {
+        if s.whole_project && !top {
             y += &format!("      dockerfile: {}\n", q(&file));
         }
         if !s.build_args.is_empty() {
@@ -353,6 +360,20 @@ fn plan(root: &Path, versions: &mut Versions) -> Res<Plan> {
     Ok(Plan { files, parts, notes })
 }
 
+/// For `docker try`: write the Dockerfiles into a copy of a project. Returns the compose file's text and the notes.
+pub fn write_all(root: &Path) -> Res<(String, Vec<String>)> {
+    let p = plan(root, &mut Versions::new(false), false)?;
+    let mut compose = String::new();
+    for (path, text) in p.files {
+        if path == "compose.yaml" {
+            compose = text;
+        } else {
+            fs::write(root.join(path), text)?;
+        }
+    }
+    Ok((compose, p.notes))
+}
+
 /// What no image needs, whatever the language. Secrets first.
 const IGNORE: &str = "\
 # Secrets: given to the container when it runs, never copied into the image
@@ -384,24 +405,43 @@ const IGNORE: &str = "\
 # This project
 ";
 
+/// Run inside `backend/`, with `frontend/` next to it: the name of that other folder.
+fn other_half(root: &Path) -> Option<String> {
+    const HALVES: [&str; 10] = ["frontend", "client", "web", "ui", "webapp", "backend", "server", "api", "front", "back"];
+    let half = |p: &Path| HALVES.iter().any(|h| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(h)));
+    if !half(root) || root.join(".git").exists() {
+        return None;
+    }
+    let beside = fs::read_dir(root.parent()?).ok()?.flatten().map(|e| e.path()).find(|p| p != root && half(p) && kind(p).is_some())?;
+    Some(beside.file_name()?.to_string_lossy().into_owned())
+}
+
 pub fn run(args: &[String]) -> Res {
-    let (mut force, mut dry, mut offline, mut folder) = (false, false, false, None);
+    let (mut force, mut dry, mut offline, mut separate, mut folder) = (false, false, false, false, None);
     for a in args {
         match a.as_str() {
             "--force" | "-f" => force = true,
             "--dry-run" => dry = true,
             "--offline" => offline = true,
+            "--separate" => separate = true,
             x if !x.starts_with('-') && folder.is_none() => folder = Some(x),
             x => return Err(format!("unknown argument {x:?}\n{INIT_USAGE}").into()),
         }
     }
-    let root = std::path::absolute(folder.unwrap_or("."))?;
+    let here = std::path::absolute(folder.unwrap_or("."))?;
+    let root = project::workspace_top(&here).unwrap_or(here.clone());
     if !root.is_dir() {
         return Err(format!("{} is not a folder", root.display()).into());
     }
+    if root != here {
+        println!("{} is one part of the workspace in {}, which is built as a whole", here.display(), root.display());
+    }
     println!("Reading {} ...", root.display());
     let mut versions = Versions::new(offline);
-    let mut plan = plan(&root, &mut versions)?;
+    let mut plan = plan(&root, &mut versions, separate)?;
+    if let Some(other) = other_half(&root) {
+        plan.notes.push(format!("this is only the {} folder. For the whole project with {other}, run `docker init` one folder up", root.file_name().unwrap_or_default().to_string_lossy()));
+    }
 
     println!("\nFound");
     let wide = |f: fn(&(String, String, String)) -> &str| plan.parts.iter().map(|p| f(p).chars().count()).max().unwrap_or(0);

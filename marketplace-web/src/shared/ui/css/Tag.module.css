@@ -1,0 +1,4 @@
+.tag { flex: none; padding: 2px 10px; border: 1px solid currentColor; border-radius: 999px; color: var(--dim); font: 15px/1.4 'Formula', sans-serif; letter-spacing: 0; }
+.tag[data-state='live'] { color: var(--lime); }
+.tag[data-state='locked'] { color: var(--paper); }
+.tag[data-state='hidden'] { color: var(--red); }

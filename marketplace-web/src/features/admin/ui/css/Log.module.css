@@ -1,0 +1,4 @@
+.line { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 4px 24px; padding: 12px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.line time { color: var(--dim); }
+.line b { color: var(--lime); font-weight: inherit; }
+@media (max-width: 640px) { .line { grid-template-columns: 1fr; } }

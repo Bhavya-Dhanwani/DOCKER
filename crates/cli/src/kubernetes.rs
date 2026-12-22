@@ -22,6 +22,8 @@ type Res<T = ()> = Result<T, Box<dyn Error>>;
 
 /// The first node's container; workers are `sasta-kubernetes-2`, `-3`, ...
 const NAME: &str = "sasta-kubernetes";
+/// Set for `kubernetes enable`: leave the user's kubeconfig alone.
+pub const NO_KUBECONFIG: &str = "SASTA_NO_KUBECONFIG";
 /// The kubeconfig context, cluster and user.
 const CONTEXT: &str = "sasta-docker";
 /// The network the nodes find each other on, by name.
@@ -472,6 +474,11 @@ fn enable(args: &[String]) -> Res<i32> {
     }
     output(&["kubernetes", "__proxy"])?;
     crate::vm::start_udp_relay();
+    // `docker try` borrows the cluster: the user's kubectl keeps pointing where it does
+    if std::env::var_os(NO_KUBECONFIG).is_some() {
+        println!("Kubernetes is ready");
+        return Ok(0);
+    }
     let path = kubeconfig_path()?;
     let ours = cluster_config(api_port()?)?;
     edit_config(&path, |old| merge(old, &ours))?;
@@ -882,13 +889,28 @@ fn others(v: &Value, list: &str) -> Vec<Value> {
 fn merge(old: Option<&str>, ours: &str) -> Res<String> {
     let mut v = parse_config(old)?;
     let new: Value = serde_yaml::from_str(ours)?;
+    let was = previous(&v);
     for list in ["clusters", "users", "contexts"] {
         let mut items = others(&v, list);
         items.extend(new[list].as_sequence().cloned().unwrap_or_default());
         v[list] = Value::Sequence(items);
     }
+    // what was current before us, for `disable`: kept in our context's own entry (as minikube keeps its notes)
+    let before = match v.get("current-context").and_then(Value::as_str) {
+        Some(CONTEXT) => was.unwrap_or_default(),
+        c => c.unwrap_or_default().to_string(),
+    };
+    if let Some(c) = v["contexts"].as_sequence_mut().and_then(|l| l.last_mut()) {
+        c["context"]["extensions"] = serde_yaml::from_str(&format!("[{{name: {CONTEXT}, extension: {{previous: {}}}}}]", serde_json::to_string(&before)?))?;
+    }
     v["current-context"] = CONTEXT.into();
     Ok(serde_yaml::to_string(&v)?)
+}
+
+/// The context that was current when ours was added.
+fn previous(v: &Value) -> Option<String> {
+    let ours = v.get("contexts")?.as_sequence()?.iter().find(|c| c["name"] == CONTEXT)?;
+    Some(ours["context"]["extensions"].get(0)?["extension"]["previous"].as_str()?.to_string())
 }
 
 /// Take our cluster out again.
@@ -900,11 +922,13 @@ fn remove(old: Option<&str>) -> Res<String> {
     {
         return Ok(text.to_string()); // nothing of ours in it: leave the file exactly as it is
     }
+    let was = previous(&v);
     for list in ["clusters", "users", "contexts"] {
         v[list] = Value::Sequence(others(&v, list));
     }
     if v.get("current-context").and_then(Value::as_str) == Some(CONTEXT) {
-        v["current-context"] = "".into();
+        let there = was.filter(|w| v["contexts"].as_sequence().is_some_and(|l| l.iter().any(|c| c["name"] == w.as_str())));
+        v["current-context"] = there.unwrap_or_default().into();
     }
     Ok(serde_yaml::to_string(&v)?)
 }
@@ -934,7 +958,9 @@ current-context: default
         assert_eq!(v["current-context"], Value::from(CONTEXT));
         let back: Value = serde_yaml::from_str(&remove(Some(&once)).unwrap()).unwrap();
         assert_eq!(back["clusters"].as_sequence().unwrap().len(), 1);
-        assert_eq!(back["current-context"], Value::from(""));
+        assert_eq!(back["current-context"], Value::from("prod"), "kubectl points where it did before");
+        let twice: Value = serde_yaml::from_str(&remove(Some(&serde_yaml::to_string(&v).unwrap())).unwrap()).unwrap();
+        assert_eq!(twice["current-context"], Value::from("prod"), "also after enabling twice");
         // a file without our cluster is not even reformatted
         assert_eq!(remove(Some(mine)).unwrap(), mine);
         assert!(merge(Some("- not a config"), &ours).is_err());

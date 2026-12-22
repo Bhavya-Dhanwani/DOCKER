@@ -1,0 +1,169 @@
+# The apps of `docker try`. Add yours at the bottom of the list and open a pull request; how: marketplace/README.md
+aws:
+  what: "Practise AWS on this PC: S3, DynamoDB, SQS and more, without an account (Moto)"
+  open: 5000
+  compose:
+    services:
+      aws:
+        image: motoserver/moto:latest
+        ports: ["5000:5000"]
+  note: |
+    Its page is http://localhost:@PORT@/moto-api. Use it with the AWS command line (any key works):
+    aws --endpoint-url http://localhost:@PORT@ s3 mb s3://my-bucket
+code:
+  what: VS Code in the browser (code-server)
+  compose:
+    services:
+      code:
+        image: codercom/code-server:latest
+        command: ["--auth", "none", "--bind-addr", "0.0.0.0:8080", "/home/coder"]
+        ports: ["8443:8080"]
+        volumes: ["home:/home/coder"]
+    volumes: {home: {}}
+drawio:
+  what: Draw diagrams and flowcharts (draw.io)
+  open: 8080
+  compose:
+    services:
+      drawio:
+        image: jgraph/drawio:latest
+        ports: ["8081:8080"]
+excalidraw:
+  what: A whiteboard with hand-drawn looks
+  compose:
+    services:
+      excalidraw:
+        image: excalidraw/excalidraw:latest
+        ports: ["3030:80"]
+gitea:
+  what: Your own small GitHub
+  open: 3000
+  compose:
+    services:
+      gitea:
+        image: gitea/gitea:latest
+        ports: ["3001:3000", "2222:22"]
+        environment: {GITEA__security__INSTALL_LOCK: "true"}
+        volumes: ["data:/data"]
+    volumes: {data: {}}
+  note: The first account you register is the administrator.
+grafana:
+  what: Dashboards for numbers of any kind
+  compose:
+    services:
+      grafana:
+        image: grafana/grafana:latest
+        ports: ["3002:3000"]
+        volumes: ["data:/var/lib/grafana"]
+    volumes: {data: {}}
+  note: "Log in with admin / admin."
+it-tools:
+  what: 80 small tools for developers in one page (converters, generators, formatters)
+  compose:
+    services:
+      it-tools:
+        image: corentinth/it-tools:latest
+        ports: ["8082:80"]
+mailpit:
+  what: A fake mail server that shows every mail your app sends
+  open: 8025
+  compose:
+    services:
+      mailpit:
+        image: axllent/mailpit:latest
+        ports: ["8025:8025", "1025:1025"]
+  note: Point your app's SMTP settings to localhost, port 1025.
+memos:
+  what: Quick notes, on your own PC
+  compose:
+    services:
+      memos:
+        image: neosmemo/memos:stable
+        ports: ["5230:5230"]
+        volumes: ["data:/var/opt/memos"]
+    volumes: {data: {}}
+mongo:
+  what: MongoDB with a web page to look inside (mongo-express)
+  open: 8081
+  compose:
+    services:
+      mongo:
+        image: mongo:8.0
+        ports: ["27017:27017"]
+        volumes: ["data:/data/db"]
+      page:
+        image: mongo-express:latest
+        ports: ["8083:8081"]
+        environment: {ME_CONFIG_MONGODB_URL: "mongodb://mongo:27017", ME_CONFIG_BASICAUTH: "false"}
+        depends_on: [mongo]
+        restart: on-failure
+    volumes: {data: {}}
+n8n:
+  what: Connect apps and automate work without much code
+  compose:
+    services:
+      n8n:
+        image: n8nio/n8n:latest
+        ports: ["5678:5678"]
+        environment: {N8N_SECURE_COOKIE: "false"}
+        volumes: ["data:/home/node/.n8n"]
+    volumes: {data: {}}
+nocodb:
+  what: A database that looks like a spreadsheet (like Airtable)
+  compose:
+    services:
+      nocodb:
+        image: nocodb/nocodb:latest
+        ports: ["8084:8080"]
+        volumes: ["data:/usr/app/data"]
+    volumes: {data: {}}
+pdf:
+  what: "Everything for PDFs: merge, split, convert, sign (Stirling PDF)"
+  compose:
+    services:
+      pdf:
+        image: stirlingtools/stirling-pdf:latest-ultra-lite
+        ports: ["8085:8080"]
+        environment: {SECURITY_ENABLELOGIN: "false"}
+postgres:
+  what: PostgreSQL with a web page to look inside (Adminer)
+  open: 8080
+  compose:
+    services:
+      postgres:
+        image: postgres:18-alpine
+        ports: ["5432:5432"]
+        environment: {POSTGRES_PASSWORD: postgres}
+        volumes: ["data:/var/lib/postgresql"]
+      page:
+        image: adminer:latest
+        ports: ["8086:8080"]
+        environment: {ADMINER_DEFAULT_SERVER: postgres}
+        depends_on: [postgres]
+    volumes: {data: {}}
+  note: "On the page choose PostgreSQL, server postgres, user postgres, password postgres."
+uptime:
+  what: Watches your websites and tells you when one is down (Uptime Kuma)
+  compose:
+    services:
+      uptime:
+        image: louislam/uptime-kuma:1
+        ports: ["3003:3001"]
+        volumes: ["data:/app/data"]
+    volumes: {data: {}}
+wordpress:
+  what: WordPress with its database, ready to set up
+  open: 80
+  compose:
+    services:
+      wordpress:
+        image: wordpress:apache
+        ports: ["8087:80"]
+        environment: {WORDPRESS_DB_HOST: db, WORDPRESS_DB_USER: wp, WORDPRESS_DB_PASSWORD: wp, WORDPRESS_DB_NAME: wp}
+        volumes: ["site:/var/www/html"]
+        depends_on: [db]
+      db:
+        image: mariadb:lts
+        environment: {MARIADB_DATABASE: wp, MARIADB_USER: wp, MARIADB_PASSWORD: wp, MARIADB_RANDOM_ROOT_PASSWORD: "1"}
+        volumes: ["db:/var/lib/mysql"]
+    volumes: {site: {}, db: {}}

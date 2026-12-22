@@ -1,5 +1,6 @@
 //! One function per language: look at a folder, say what runs there and write its Dockerfile.
 use super::{
+    onebox,
     project::{after, env, ident, port, quoted, read, slashes, sources, value, Db, Env, File},
     versions::{self as ver, number, Versions},
 };
@@ -31,6 +32,12 @@ pub struct Service {
     pub notes: Vec<String>,
     /// A static site: nothing to pass at run time.
     pub is_static: bool,
+    /// One page that handles all addresses itself: a server can hand it out.
+    pub spa: bool,
+    /// A Node.js server that can hand out a frontend, and what its code says about that.
+    pub pages: Option<onebox::Pages>,
+    /// Holds the frontend too, and is built from the top folder.
+    pub combined: bool,
 }
 
 impl Service {
@@ -50,6 +57,9 @@ impl Service {
             ignore: vec![],
             notes: vec![],
             is_static: false,
+            spa: false,
+            pages: None,
+            combined: false,
         }
     }
 }
@@ -91,7 +101,10 @@ pub fn listen_port(env: &Env, src: &[File], patterns: &[&str], default: u16) -> 
         return p;
     }
     // the default next to PORT is meant; a number passed to listen() directly comes after that
-    patterns.iter().find_map(|pat| src.iter().find_map(|f| after(&f.text, pat).find_map(port))).unwrap_or(default)
+    // ... and `port: 3306` is where its database is
+    const DATABASES: [u16; 8] = [1433, 3306, 5432, 5672, 6379, 9092, 11211, 27017];
+    let own = |s| port(s).filter(|p| !DATABASES.contains(p));
+    patterns.iter().find_map(|pat| src.iter().find_map(|f| after(&f.text, pat).find_map(own))).unwrap_or(default)
 }
 
 /// A server that listens on localhost only cannot be reached from outside its container.
@@ -177,7 +190,8 @@ fn package_manager(dir: &Path, pkg: &Value, v: &Versions) -> Pm {
         } else {
             format!("pnpm@{}", v.installed_program("pnpm").filter(|m| *m >= 9).unwrap_or(10))
         };
-        return Pm { files, setup: Some(format!("RUN npm install -g {version}")), install: "pnpm install --frozen-lockfile", prune: Some("CI=true pnpm prune --prod --ignore-scripts"), run: "pnpm run", bun: false };
+        // from 11 on, a package whose install script is not approved ends the install; it stays blocked, as a warning
+        return Pm { files, setup: Some(format!("RUN npm install -g {version}\nENV pnpm_config_strict_dep_builds=false")), install: "pnpm install --frozen-lockfile", prune: Some("CI=true pnpm prune --prod --ignore-scripts"), run: "pnpm run", bun: false };
     }
     if exists(dir, "yarn.lock") {
         files.push("yarn.lock");
@@ -192,7 +206,15 @@ fn package_manager(dir: &Path, pkg: &Value, v: &Versions) -> Pm {
         files.push(l);
         return Pm { files, setup: None, install: "npm ci", prune: Some("npm prune --omit=dev"), run: "npm run", bun: false };
     }
+    if runs_on_bun(pkg) {
+        return Pm { files, setup: None, install: "bun install", prune: None, run: "bun run", bun: true };
+    }
     Pm { files, setup: None, install: "npm install", prune: Some("npm prune --omit=dev"), run: "npm run", bun: false }
+}
+
+/// `"start": "bun index.ts"`
+fn runs_on_bun(pkg: &Value) -> bool {
+    pkg["scripts"]["start"].as_str().is_some_and(|s| s.starts_with("bun "))
 }
 
 fn has_dep(pkg: &Value, name: &str) -> bool {
@@ -269,7 +291,7 @@ pub fn node(cx: &mut Ctx, dir: &Path) -> Option<Service> {
     let start = pkg["scripts"]["start"].as_str().unwrap_or("");
     let ssr = [("next", "Next.js"), ("nuxt", "Nuxt"), ("@sveltejs/adapter-node", "SvelteKit"), ("@astrojs/node", "Astro"), ("@remix-run/serve", "Remix"), ("@react-router/serve", "React Router"), ("@angular/ssr", "Angular")].into_iter().find(|(d, _)| dep(d));
     let has_build = pkg["scripts"]["build"].is_string();
-    let bun_lock = first(dir, &["bun.lock", "bun.lockb"]).is_some();
+    let bun_lock = first(dir, &["bun.lock", "bun.lockb"]).is_some() || runs_on_bun(&pkg);
     let command = start_command(dir, &pkg, bun_lock);
     let is_static = ssr.is_none() && kit.is_some() && has_build && (server.is_none() || is_dev(start) || command.is_none());
     let src = sources(dir, cx.others);
@@ -298,8 +320,14 @@ pub fn node(cx: &mut Ctx, dir: &Path) -> Option<Service> {
     let compiles = !pm.bun && NATIVE.iter().any(|n| dep(n));
     let sub = slashes(dir.strip_prefix(cx.root).unwrap_or(dir));
     let prefixes: &[&str] = &["VITE_", "REACT_APP_", "NEXT_PUBLIC_", "NUXT_PUBLIC_", "PUBLIC_", "GATSBY_", "VUE_APP_"];
-    let args: Vec<(String, String)> = e.names.iter().filter(|n| prefixes.iter().any(|p| n.starts_with(p)) && *n != "PUBLIC_URL").map(|n| (n.clone(), e.values.get(n).cloned().unwrap_or_default())).collect();
+    let mut args: Vec<(String, String)> = e.names.iter().filter(|n| prefixes.iter().any(|p| n.starts_with(p)) && *n != "PUBLIC_URL").map(|n| (n.clone(), e.values.get(n).cloned().unwrap_or_default())).collect();
     e.names.retain(|n| !args.iter().any(|(a, _)| a == n));
+    // no .env for it: what the code falls back to, `import.meta.env.VITE_API || "http://..."`
+    for (k, v) in args.iter_mut().filter(|(_, v)| v.is_empty()) {
+        let used = format!("env.{k}");
+        let fallback = src.iter().find_map(|f| after(&f.text, &used).find_map(|r| r.trim_start().strip_prefix("||").or(r.trim_start().strip_prefix("??")).and_then(quoted)));
+        *v = fallback.filter(|t| !t.contains(['$', '\n'])).unwrap_or("").to_string();
+    }
 
     let mut d = String::from("# Build\n");
     d += &format!("FROM {} AS build\n", if compiles { &tag } else { &slim });
@@ -351,6 +379,7 @@ pub fn node(cx: &mut Ctx, dir: &Path) -> Option<Service> {
         let mut s = Service::new(dir, label, Some(80));
         s.host_port = dev_port;
         s.is_static = true;
+        s.spa = ["@angular/core", "react-scripts", "@vue/cli-service", "vite", "parcel", "webpack"].contains(&kit_dep);
         s.whole_project = workspace;
         let mut out = out.to_string();
         for f in src.iter().filter(|f| ["vite.config", "vue.config", "astro.config"].iter().any(|c| f.path.starts_with(c))) {
@@ -388,6 +417,10 @@ pub fn node(cx: &mut Ctx, dir: &Path) -> Option<Service> {
         s.dockerfile = d;
         s.build_args = args;
         s.env = e;
+        let fixed = |f: &&File| !f.path.contains("config") && !f.path.contains("test") && f.text.lines().any(|l| l.contains("http://localhost:") && !l.contains("env.") && !l.trim_start().starts_with("//"));
+        if let Some(f) = src.iter().find(fixed) {
+            s.notes.push(format!("{}: an address with localhost is written into the frontend's code, so it only works on this computer. Use a path like /api, or a variable", f.path));
+        }
         return Some(s);
     }
 
@@ -397,6 +430,10 @@ pub fn node(cx: &mut Ctx, dir: &Path) -> Option<Service> {
     let p = if ssr.is_some() { e.values.get("PORT").and_then(|v| port(v)).unwrap_or(default_port) } else { listen_port(&e, &src, &["process.env.PORT", "Bun.env.PORT", "PORT =", "port =", "port:", ".listen("], default_port) };
     let mut s = Service::new(dir, label, listens.then_some(p)); // a bot or a job has no port
     s.whole_project = workspace;
+    // the helper uses the Express that is installed
+    if ssr.is_none() && !pm.bun && (pkg["dependencies"]["express"].is_string() || (pkg["dependencies"]["@nestjs/platform-express"].is_string() && !pm.run.starts_with("pnpm"))) {
+        s.pages = Some(onebox::pages(&src, &if workspace { format!("/app/{sub}") } else { "/app".into() }));
+    }
     let (mut cmd, mut keep, tsx) = command.unwrap_or((vec![], false, false));
     let fixed: Option<&[&str]> = match ssr_dep {
         "next" if standalone => Some(&["node", "server.js"]),
@@ -489,6 +526,7 @@ pub fn site(cx: &mut Ctx, dir: &Path) -> Service {
     let mut s = Service::new(dir, "HTML site", Some(80));
     s.host_port = 8080;
     s.is_static = true;
+    s.spa = true;
     s.dockerfile = nginx(cx, "COPY . /usr/share/nginx/html", false).trim_start().to_string();
     s
 }

@@ -1,0 +1,8 @@
+.line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 32px; padding: 18px 0; border-bottom: 1px solid var(--line); }
+.words h2 { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font: 19px/1.2 var(--wide); letter-spacing: -0.03em; overflow-wrap: anywhere; }
+.words p { margin-top: 4px; color: var(--dim); }
+.words a { border-bottom: 1px solid currentColor; }
+.words a:hover { color: var(--lime); }
+.words .report { color: var(--red); overflow-wrap: anywhere; }
+.buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.line > form { width: 100%; }

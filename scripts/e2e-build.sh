@@ -103,6 +103,11 @@ check "failing RUN fails the build" test $rc -ne 0
 check "error names the command and code" has "$out" "returned a non-zero code: 3"
 check "failed build is not tagged" sh -c "! $D images | grep -q '^bad'"
 printf 'FROM alpine\nCOPY ../x /x\n' > "$ctx/esc.df"
+printf 'FROM alpine\nCOPY hello.txt missing.tx[t] /opt1/\n' > "$ctx/opt.df"
+check "a wildcard that matches nothing is fine next to a real file" sh -c "$D build -t opt -f '$ctx/opt.df' '$ctx' >/dev/null 2>&1"
+$D rmi opt >/dev/null 2>&1
+printf 'FROM alpine\nCOPY missing*.txt /opt1/\n' > "$ctx/opt.df"
+check "a wildcard alone that matches nothing is an error" sh -c "! $D build -t opt -f '$ctx/opt.df' '$ctx' >/dev/null 2>&1"
 check "COPY cannot escape the context" sh -c "! $D build -t esc -f '$ctx/esc.df' '$ctx' >/dev/null 2>&1"
 check "build needs -t" sh -c "! $D build '$ctx' >/dev/null 2>&1"
 

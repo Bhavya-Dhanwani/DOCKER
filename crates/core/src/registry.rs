@@ -244,7 +244,8 @@ impl Registration {
             e.restarting = false;
             e.created = false;
         };
-        if update(&self.entry.id, done).is_err() {
+        // a container that was deleted meanwhile stays deleted
+        if update(&self.entry.id, done).is_err() && dir().join(format!("{}.json", self.entry.id)).exists() {
             done(&mut self.entry);
             let _ = write(&self.entry);
         }
@@ -307,8 +308,9 @@ pub fn request_stop(id: &str) -> Result<()> {
     fs::write(dir().join(format!("{id}.stop")), b"").map_err(|x| Error::io("write stop marker", x))
 }
 
+/// Also true once the container is deleted: its supervisor may look only after the marker is gone again.
 pub fn stop_requested(id: &str) -> bool {
-    dir().join(format!("{id}.stop")).exists()
+    dir().join(format!("{id}.stop")).exists() || !dir().join(format!("{id}.json")).exists()
 }
 
 /// Forget a container: its record, log and scratch dir.

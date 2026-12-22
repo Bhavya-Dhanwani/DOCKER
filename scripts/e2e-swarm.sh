@@ -20,7 +20,12 @@ replicas() { $D service ls --format '{{.Name}} {{.Replicas}}' | awk -v n="$1" '$
 want() { [ "$(replicas "$1")" = "$2" ]; }
 tasks() { $D ps | grep -c "$1\.[0-9]*\.[0-9a-f]\{6\}"; }
 env_of_all() { for c in $($D ps --format '{{.ID}} {{.Names}}' | awk -v n="$1" '$2 ~ "^"n {print $1}'); do $D exec "$c" sh -c 'echo $V'; done | sort | uniq -c | tr -s ' ' | tr '\n' ';'; }
-get() { timeout 4 bash -c "exec 3<>/dev/tcp/127.0.0.1/$1; cat <&3" 2>/dev/null; }
+# our own VM is Alpine, which has nc but no bash; elsewhere it may be the other way round
+if command -v bash >/dev/null; then
+  get() { timeout 4 bash -c "exec 3<>/dev/tcp/127.0.0.1/$1; cat <&3" 2>/dev/null; }
+else
+  get() { timeout 4 nc 127.0.0.1 "$1" </dev/null 2>/dev/null; }
+fi
 
 echo "== swarm"
 check "status before init says inactive" has "$($D swarm status)" "inactive"

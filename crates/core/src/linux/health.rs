@@ -3,14 +3,16 @@
 use crate::registry;
 use docker_image::Health;
 use std::{
+    os::unix::process::CommandExt,
     process::{Command, Stdio},
     thread::sleep,
     time::{Duration, Instant},
 };
 
-/// Run one probe inside the container (`docker exec <id> <test...>`), killed after `timeout_s`.
+/// Run one probe inside the container (`docker exec <id> <test...>`), killed after `timeout_s`. It gets a process group
+/// of its own: `exec` forks the real test, which would live on (and pile up, one per interval) if only `exec` was killed.
 fn probe(exe: &std::path::Path, id: &str, test: &[String], timeout_s: u64) -> bool {
-    let Ok(mut child) = Command::new(exe).arg("exec").arg(id).args(test).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else {
+    let Ok(mut child) = Command::new(exe).arg("exec").arg(id).args(test).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn() else {
         return false;
     };
     let deadline = Instant::now() + Duration::from_secs(timeout_s);
@@ -19,7 +21,8 @@ fn probe(exe: &std::path::Path, id: &str, test: &[String], timeout_s: u64) -> bo
             Ok(Some(status)) => return status.success(),
             Ok(None) if Instant::now() < deadline => sleep(Duration::from_millis(50)),
             _ => {
-                let _ = child.kill();
+                // SAFETY: a plain syscall; the group is alive or a zombie of ours until wait() below
+                unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
                 let _ = child.wait();
                 return false;
             }
@@ -42,7 +45,8 @@ pub fn next_status(ok: bool, in_start_period: bool, failures: &mut u32, retries:
 
 /// Never returns: loops until the container's record says it is gone.
 pub fn monitor(id: &str, h: &Health) -> ! {
-    let exe = std::env::current_exe().unwrap_or_else(|_| "docker".into());
+    // not current_exe(): updating the engine replaces that file, and this process goes on with the old one
+    let exe = std::path::Path::new("/proc/self/exe");
     let started = Instant::now();
     let mut failures = 0;
     let mut status = "starting".to_string();
@@ -53,7 +57,7 @@ pub fn monitor(id: &str, h: &Health) -> ! {
             Ok(e) if e.exit_code.is_none() => {}
             _ => std::process::exit(0), // the container was removed or finished for good
         }
-        let ok = probe(&exe, id, &h.test, h.timeout_s);
+        let ok = probe(exe, id, &h.test, h.timeout_s);
         let next = next_status(ok, started.elapsed() < Duration::from_secs(h.start_period_s), &mut failures, h.retries, &status);
         if next != status {
             status = next;

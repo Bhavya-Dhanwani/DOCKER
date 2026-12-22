@@ -1,6 +1,6 @@
 //! `docker compose`: a compose file -> networks, volumes and containers, using the same engine as `docker run`.
 //! Supported service keys: image, build, command, entrypoint, environment, ports, volumes, depends_on
-//! (including `condition: service_healthy`), networks, restart, container_name, healthcheck, cap_add, cap_drop,
+//! (including `condition: service_healthy`), networks, restart, container_name, healthcheck, cap_add, cap_drop, security_opt,
 //! privileged, mem_limit, working_dir, user. Anything else is reported and ignored.
 use crate::commands;
 use docker_core::{
@@ -66,6 +66,7 @@ struct Service {
     healthcheck: Option<Value>,
     cap_add: Vec<String>,
     cap_drop: Vec<String>,
+    security_opt: Vec<String>,
     privileged: bool,
     mem_limit: Option<Value>,
     working_dir: Option<String>,
@@ -354,6 +355,15 @@ fn port(v: &Value) -> Res<Vec<Port>> {
     Ok(Port::parse_all(&spec)?)
 }
 
+/// The `security_opt:` entries this engine knows (compose writes `:` where the command line has `=`); others are skipped with a warning.
+fn security_opts(service: &str, opts: &[String]) -> Vec<String> {
+    let (known, other): (Vec<String>, Vec<String>) = opts.iter().map(|o| o.replacen(':', "=", 1)).partition(|o| ["no-new-privileges", "no-new-privileges=true", "seccomp=unconfined"].contains(&o.as_str()));
+    if !other.is_empty() {
+        eprintln!("warning: service {service}: ignoring security_opt {}", other.join(", "));
+    }
+    known
+}
+
 fn health(v: &Value) -> Res<Option<Health>> {
     if v.get("disable").and_then(Value::as_bool) == Some(true) {
         return Ok(None);
@@ -410,6 +420,7 @@ fn plan(p: &Project, name: &str, s: &Service) -> Res<Plan> {
         aliases: vec![name.to_string()],
         cap_add: s.cap_add.clone(),
         cap_drop: s.cap_drop.clone(),
+        security_opt: security_opts(name, &s.security_opt),
         privileged: s.privileged,
         workdir: s.working_dir.clone(),
         user: s.user.clone(),
@@ -838,6 +849,7 @@ services:
     working_dir: /srv
     user: "1000"
     cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true", "apparmor:unconfined"]
     depends_on: {db: {condition: service_healthy}, cache: {condition: service_started}}
     healthcheck: {test: ["CMD", "curl", "-f", "x"], interval: 5s, retries: 2}
 volumes: {data: {}}
@@ -857,6 +869,7 @@ volumes: {data: {}}
         assert!(c.volumes[1].ro && c.volumes[2].host == "/abs");
         assert_eq!((c.restart, c.mem_bytes, c.workdir.as_deref(), c.user.as_deref()), (Restart::UnlessStopped, Some(256 << 20), Some("/srv"), Some("1000")));
         assert_eq!(c.cap_drop, ["ALL"]);
+        assert!(docker_core::security::resolve(c).unwrap().no_new_privs);
         let h = c.health.as_ref().unwrap();
         assert_eq!((h.test.as_slice(), h.interval_s, h.retries), (["curl", "-f", "x"].map(String::from).as_slice(), 5, 2));
         let mut deps = p.deps.clone();

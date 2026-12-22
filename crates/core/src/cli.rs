@@ -2,6 +2,8 @@ use crate::error::{Error, Result};
 use docker_image::Health;
 use serde::{Deserialize, Serialize};
 
+pub const INIT_USAGE: &str = "usage: docker init [folder] [--force] [--dry-run] [--offline]";
+
 pub const USAGE: &str = "\
 usage:
   docker run [flags] <image|dir> [command...]
@@ -26,6 +28,7 @@ usage:
   docker daemon [--host unix:///path | tcp://127.0.0.1:2375]     serve the Docker Engine API
   docker system df
   docker container prune     remove all exited containers
+  docker init [folder] [--force] [--dry-run] [--offline]     look at a project and write its Dockerfile(s), compose.yaml and .dockerignore
   docker build -t <name[:tag]> [-f <Dockerfile>] [--build-arg K=V] [--target <stage>] [--no-cache] <context>
   docker buildx build --platform linux/amd64,linux/arm64 --push -t <name[:tag]> <context>   one tag for several CPUs
   docker pull [--platform os/arch] <image[:tag]|image@sha256:digest>

@@ -102,6 +102,18 @@ check "down keeps volumes by default" has "$($D volume ls)" "shop_dbdata"
 (cd "$proj" && $D compose up -d >/dev/null 2>&1); sleep 2
 check "down -v removes the volumes too" sh -c "cd $proj && $D compose down -v | grep -q 'Volume shop_dbdata removed' && ! $D volume ls | grep -q shop_dbdata"
 
+echo "== replacing a container that keeps crashing"
+mkdir -p "$proj/loop"; bad=0
+for i in 1 2 3 4 5 6; do
+  printf 'services:\n  app: {image: alpine, network_mode: none, restart: always, command: ["sh", "-c", "echo %s; exit 1"]}\n' $i > "$proj/loop/compose.yaml"
+  (cd "$proj/loop" && $D compose up -d >/dev/null 2>&1) || bad=$((bad+1))
+  sleep 0.$((i*13%10))
+done
+check "up replaces it every time" test $bad -eq 0
+check "only the last one is left" sh -c "[ \$($D ps -a | grep -c loop-app-1) -eq 1 ]"
+(cd "$proj/loop" && $D compose down >/dev/null 2>&1); sleep 2
+check "down ends it for good" sh -c "! $D ps -a | grep -q loop-app-1"
+
 echo "== errors"
 cat > "$proj/bad.yaml" <<'EOF'
 services:

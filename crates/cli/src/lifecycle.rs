@@ -83,6 +83,14 @@ pub fn as_root(script: &str) -> Res {
     status(&mut c, "the administrator step")
 }
 
+/// Windows PowerShell, without the PSModulePath of a PowerShell 7 we may have been started from: Windows PowerShell would
+/// load that version's modules and fail ("the module could not be loaded"). Unset, it builds its own.
+pub fn windows_powershell() -> Proc {
+    let mut c = Proc::new("powershell");
+    c.env_remove("PSModulePath");
+    c
+}
+
 fn status(c: &mut Proc, what: &str) -> Res {
     let s = c.status().map_err(|e| format!("{what}: cannot start {:?}: {e}", c.get_program()))?;
     if s.success() { Ok(()) } else { Err(format!("{what} failed ({s})").into()) }
@@ -112,7 +120,7 @@ pub fn upgrade(args: &[String]) -> Res {
     if cfg!(windows) {
         // the installer replaces docker.exe and docker-gui.exe, which cannot happen while they run: start it and leave
         let script = format!("$env:SASTA_CMD='{name}'; irm https://raw.githubusercontent.com/{REPO}/main/install.ps1 | iex");
-        Proc::new("powershell").args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script]).spawn().map_err(|e| format!("cannot start PowerShell: {e}"))?;
+        windows_powershell().args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script]).spawn().map_err(|e| format!("cannot start PowerShell: {e}"))?;
         println!("The installer is starting; close Sasta Docker so it can replace the programs.");
         return Ok(());
     }
@@ -272,7 +280,7 @@ pub fn uninstall(args: &[String]) -> Res {
         step(90, "Removing the programs");
         // it cannot delete programs that are running: it starts once this one and the app are closed
         let script = format!("Start-Sleep 4; Start-Process -FilePath '{}' -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART'", un.to_string_lossy().replace('\'', "''"));
-        let mut c = Proc::new("powershell");
+        let mut c = windows_powershell();
         c.args(["-NoProfile", "-Command", &script]).current_dir(std::env::temp_dir()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // CREATE_NO_WINDOW

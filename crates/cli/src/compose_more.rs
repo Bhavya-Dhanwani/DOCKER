@@ -68,7 +68,7 @@ pub(super) struct UpOpts {
 }
 
 fn stop_entry(e: &registry::Entry, secs: u64) {
-    if e.running() || e.restarting {
+    if e.running() || commands::between_runs(e) {
         let _ = commands::stop(e.label(), secs).or_else(|_| commands::kill(e.label()));
     }
 }

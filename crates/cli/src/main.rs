@@ -5,6 +5,7 @@ mod compose;
 mod emulation;
 mod extra;
 mod format;
+mod init;
 mod kube_deploy;
 mod kube_proxy;
 mod kube_sleep;
@@ -138,6 +139,16 @@ fn run(mut args: Vec<String>) -> ExitCode {
     // your own image list is a file on this computer: never forwarded into the VM
     if args.first().is_some_and(|a| a == "catalog") {
         return match catalog::run(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("docker: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    // writes a project's Dockerfiles: reads the project and the versions installed on this computer
+    if args.first().is_some_and(|a| a == "init") && !args.iter().any(|a| a == "--help" || a == "-h") {
+        return match init::run(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("docker: {e}");

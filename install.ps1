@@ -2,8 +2,11 @@
 #   irm https://raw.githubusercontent.com/Bhavya-Dhanwani/DOCKER/main/install.ps1 | iex
 # From CMD:
 #   powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/Bhavya-Dhanwani/DOCKER/main/install.ps1 | iex"
+& { # a scope of its own: `iex` runs this in the user's session, which must not keep the setting below
 $ErrorActionPreference = 'Stop'
-$arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
+# the computer's own CPU, not this shell's: an x64 PowerShell 7 on an ARM64 PC says AMD64 in $env:PROCESSOR_ARCHITECTURE, and the x64 installer refuses to run there
+$cpu = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment').PROCESSOR_ARCHITECTURE
+$arch = if ($cpu -eq 'ARM64') { 'arm64' } else { 'x64' }
 $file = "SastaDocker-Setup-$arch.exe"
 $url = "https://github.com/Bhavya-Dhanwani/DOCKER/releases/latest/download/$file"
 $dest = Join-Path $env:TEMP $file
@@ -25,5 +28,8 @@ $saved = @('Machine', 'User' | ForEach-Object { [Environment]::GetEnvironmentVar
 $env:Path = (@($saved) + @($env:Path -split ';') | Where-Object { $_ } | Select-Object -Unique) -join ';'
 $data = [Environment]::GetEnvironmentVariable('RUST_DOCKER_HOME', 'User')
 if ($data) { $env:RUST_DOCKER_HOME = $data }
-$cmd = if (($saved -like '*\Sasta Docker\cmd').Count) { 'sdocker' } else { 'docker' }
+# the installer puts its folder last on the PATH; an older install elsewhere may have left the other choice before it
+$cmd = if (@($saved | Where-Object { $_ })[-1] -like '*\Sasta Docker\cmd') { 'sdocker' } else { 'docker' }
 Write-Host "Done. This terminal is ready:  $cmd run alpine echo hello   (if the Linux engine was not set up: $cmd vm init, which also installs WSL2)"
+Write-Host "Terminals and editors that were already open (PowerShell 7, VS Code, ...) do not know the command yet: close and reopen them."
+}

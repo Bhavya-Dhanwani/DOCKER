@@ -456,7 +456,10 @@ pub fn manage(v: &VmCommand) -> Res {
 /// Windows without WSL2: switch it on. Windows asks for administrator rights and needs a restart afterwards.
 fn install_wsl() -> Res {
     println!("-> WSL2 is not installed: installing it (Windows asks for administrator rights)");
-    run_ok(&["powershell", "-NoProfile", "-Command", "Start-Process wsl.exe -ArgumentList '--install','--no-distribution' -Verb RunAs -Wait"])?;
+    let s = crate::lifecycle::windows_powershell().args(["-NoProfile", "-Command", "Start-Process wsl.exe -ArgumentList '--install','--no-distribution' -Verb RunAs -Wait"]).status().map_err(|e| format!("cannot start PowerShell: {e}"))?;
+    if !s.success() {
+        return Err(format!("installing WSL2 failed ({s})").into());
+    }
     Err("WSL2 is installed now: restart Windows, then run `docker vm init` again (or press Set up in the app)".into())
 }
 

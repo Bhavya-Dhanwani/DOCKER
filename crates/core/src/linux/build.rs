@@ -739,17 +739,22 @@ fn copy_step(store: &Store, ctx: &Path, ig: &Ignore, a: &BuildArgs, stages: &Sta
             docker_image::fetch_url(s, &dir.join(&name)).map_err(img)?;
             extra.insert(s.clone(), dir.join(name));
         }
-        // `COPY package*.json ./`: wildcards in context sources expand to what matches (none matching keeps the pattern, so the error names it)
+        // `COPY package*.json ./`: wildcards in context sources expand to what matches. One that matches nothing is fine next to
+        // a source that exists (`COPY Gemfile Gemfile.loc[k] ./`: the lock file is optional), as in Docker; alone it is an error
         let mut srcs: Vec<String> = if spec.from.is_none() {
             srcs.iter()
                 .flat_map(|s| {
                     let hit = if extra.contains_key(s) { vec![] } else { docker_image::expand_glob(ctx, s) };
-                    if hit.is_empty() { vec![s.clone()] } else { hit }
+                    let optional = srcs.len() > 1 && s.contains(['*', '?', '[']) && !extra.contains_key(s);
+                    if hit.is_empty() && !optional { vec![s.clone()] } else { hit }
                 })
                 .collect()
         } else {
             srcs
         };
+        if srcs.is_empty() {
+            return Err(Error::Usage("COPY failed: no source files found: none of the wildcards matches a file".into()));
+        }
         let (source, content) = match &spec.from {
             None => (
                 Src::Context(Local { ctx, ig, extra: Some(&extra), add: spec.add }),

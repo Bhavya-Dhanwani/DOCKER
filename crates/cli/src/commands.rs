@@ -189,8 +189,7 @@ pub fn ps(all: bool) -> Res {
 
 pub fn rm(force: bool, q: &str) -> Res {
     let e = registry::find(q)?;
-    let restarting = e.restarting && e.exit_code.is_none();
-    if e.running() || restarting {
+    if e.running() || between_runs(&e) {
         if !force {
             return Err(format!("container {} is running; stop it first or use rm -f", e.label()).into());
         }
@@ -198,13 +197,7 @@ pub fn rm(force: bool, q: &str) -> Res {
         if e.running() {
             platform::stop(&e.id)?;
         }
-        for _ in 0..100 {
-            let now = registry::find(&e.id);
-            if !e.running() && now.map_or(true, |x| x.exit_code.is_some() || !x.restarting) {
-                break;
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
+        wait_until_recorded(&e.id);
     }
     registry::delete(&e.id);
     println!("{}", e.label());
@@ -442,12 +435,29 @@ fn wait_until_gone(e: &Entry, tenths: u64) {
     }
 }
 
+/// Wait (5 s at most) until the supervisor has written down the end: from then on it does nothing more with the container.
+fn wait_until_recorded(id: &str) {
+    for _ in 0..100 {
+        if registry::find(id).map_or(true, |x| x.exit_code.is_some()) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Its program ended, but no exit code is recorded: the supervisor is about to start it again (or to record the end).
+pub fn between_runs(e: &Entry) -> bool {
+    !e.running() && !e.created && e.exit_code.is_none()
+}
+
 /// SIGTERM, wait `timeout` seconds, then SIGKILL: the same contract as Docker's.
-/// A container between two runs of its restart policy: stopping it just cancels the next run.
+/// A container between two runs of its restart policy: stopping it just cancels the next run. Returns once its supervisor
+/// is done, so that its name and ports are free for the next one.
 fn cancel_restart(q: &str) -> Result<Option<Entry>, Box<dyn Error>> {
     let e = registry::find(q)?;
-    if e.restarting && !e.running() && e.exit_code.is_none() {
+    if between_runs(&e) {
         registry::request_stop(&e.id)?;
+        wait_until_recorded(&e.id);
         println!("{}", e.label());
         return Ok(Some(e));
     }
@@ -483,6 +493,7 @@ pub fn stop_with(q: &str, timeout: u64, signal: Option<i32>) -> Res {
         platform::stop(&e.id)?;
         wait_until_gone(&e, 50);
     }
+    wait_until_recorded(&e.id);
     println!("{}", e.label());
     Ok(())
 }
@@ -494,6 +505,7 @@ pub fn kill(q: &str) -> Res {
     let e = running(q)?;
     registry::request_stop(&e.id)?;
     platform::stop(&e.id)?;
+    wait_until_recorded(&e.id);
     println!("{}", e.label());
     Ok(())
 }

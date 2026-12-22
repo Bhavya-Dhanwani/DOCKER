@@ -58,7 +58,7 @@ pub fn resolve(cfg: &Config) -> Result<Security> {
     for opt in &cfg.security_opt {
         match opt.as_str() {
             "seccomp=unconfined" => s.seccomp = false,
-            "no-new-privileges" | "no-new-privileges=true" => s.no_new_privs = true,
+            "no-new-privileges" | "no-new-privileges=true" | "no-new-privileges:true" => s.no_new_privs = true,
             other => return Err(Error::Usage(format!("unsupported --security-opt {other:?}"))),
         }
     }

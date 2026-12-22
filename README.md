@@ -118,7 +118,7 @@ This deletes the programs, the app, the Linux VM, and every image, container and
 
 | You see | Do this |
 |---|---|
-| `docker: command not found` right after installing | open a **new** terminal window |
+| `docker: command not found` / *"The term 'docker' is not recognized"* right after installing | close **all** windows of that terminal (PowerShell 7, Windows Terminal) or editor (VS Code) and open it again: programs that were already open do not see the new command |
 | the app says *"Cannot talk to the engine"* | press **Set up now** in the app, or run `docker vm init` |
 | Windows: *"No Linux engine (WSL2) found"* | press **Install WSL2 now** in the app, restart Windows, then **Set up now** |
 | Windows: *"Windows protected your PC"* on a downloaded `.exe` | **More info** → **Run anyway** (or use the PowerShell command above, which avoids it) |
@@ -371,6 +371,28 @@ docker buildx build --platform linux/amd64,linux/arm64 --push -t myuser/myapp:1 
 
 ### 5. Compose
 
+#### No Docker files yet? `docker init` writes them
+
+```sh
+cd my-project
+docker init                     # writes Dockerfile(s), compose.yaml and .dockerignore
+docker compose up --build -d    # builds and starts everything
+```
+
+It reads the whole project, so a MERN app gets one image for the client, one for the server and a MongoDB, connected to each other.
+
+| It looks at | And decides |
+|---|---|
+| **Languages:** Node.js (Express, NestJS, Next.js, Nuxt, React, Vue, Angular, Vite, npm/yarn/pnpm/bun, workspaces), Deno, PHP (plain, Laravel, Symfony, WordPress), Python (Django, Flask, FastAPI, Streamlit, Gradio), Go, Rust (also workspaces), Java and Kotlin (Spring Boot, Quarkus, Tomcat, Maven, Gradle, several modules, or no build tool), Scala, .NET (also Blazor), Ruby (Rails, Sinatra), Elixir (Phoenix), Dart, Swift, C, C++, plain HTML | how each part is built and started |
+| **Version:** what the project asks for (`.nvmrc`, `engines`, `composer.json`, `go.mod`, ...), else what this computer has (`node --version`, ...), else the newest long-term version | the image version. One that is out of support is replaced by a supported one, and it says so |
+| **Safety:** support dates from [endoflife.date](https://endoflife.date), known vulnerabilities from [osv.dev](https://osv.dev) | the supported version with the fewest open vulnerabilities. It also tells you when the version on your own computer has some |
+| **Code and `.env`:** ports, database addresses, `VITE_...` variables, the development proxy | ports, databases with volumes and healthchecks, and the variables that connect them. A database elsewhere (Atlas, RDS) is left alone |
+
+- `.env` files and keys never go into an image or into `compose.yaml`; compose passes `.env` to the container when it starts
+- Files that are already there are kept. `--force` replaces them, `--dry-run` only prints, `--offline` skips the internet checks
+- Only the name and version of a language or database are sent to those two sites, nothing about your project. The packages your project uses are not checked: run `npm audit`, `composer audit` or `pip-audit` for that. MySQL, Rust, Bun, Dart, Swift, C and C++ have no data there and are shown as "not checked"
+- Read **Good to know** at the end of its output: it names what it could not do for you, such as a database address written into the code. Libraries, phone apps (Android, Flutter) and languages not listed here have nothing it can start, and it says so
+
 ```sh
 docker compose up -d            # start everything in docker-compose.yml
 docker compose ps
@@ -456,6 +478,7 @@ Without WSL2 the app runs in native mode and uses no VM memory at all.
 
 - `pull`, `push`, `login`, `tag`, `rmi`, `save`/`load`, `prune`, `search`, `history`, `image inspect`; pull by digest, zstd layers, resumable pushes, credential helpers
 - `build`: multi-stage, `.dockerignore`, `--target`, `--build-arg`, `--no-cache`, `COPY --from/--chown/--chmod`, wildcards, `ADD` from a URL or archive, `RUN --mount`, heredocs, `HEALTHCHECK`, `ONBUILD`, content-hash layer cache. `buildx build` works as an alias
+- `init`: writes the Dockerfile(s), `compose.yaml` and `.dockerignore` of a project, with supported versions
 - Layers are stored once and shared between images
 </details>
 

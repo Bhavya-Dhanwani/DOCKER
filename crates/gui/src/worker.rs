@@ -216,6 +216,7 @@ impl Worker {
         }
         self.spawn(|| {
             let mut c = Command::new("powershell");
+            c.env_remove("PSModulePath"); // set by a PowerShell 7 we were started from, it breaks Windows PowerShell
             c.args([
                 "-NoProfile",
                 "-STA",

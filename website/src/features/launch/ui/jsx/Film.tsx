@@ -41,7 +41,7 @@ export default function Film() {
           <video ref={film} src="/media/film.mp4" poster="/media/film.webp" muted loop playsInline preload="metadata" controls={isStill()} />
         </div>
         <button type="button" className={styles.full} onClick={full}>
-          Watch it full screen
+          Watch it with sound
         </button>
       </div>
     </section>

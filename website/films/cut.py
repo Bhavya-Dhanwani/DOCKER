@@ -178,7 +178,7 @@ for i, (name, a, b, say) in enumerate(CUT):
     chains.append(f'[{i}]{LOOK.replace("[a]", f"[a{i}]").replace("[b]", f"[b{i}]").replace("[c]", f"[c{i}]")},{text},setsar=1[v{i}]')
 join = ''.join(f'[v{i}]' for i in range(len(CUT)))
 ffmpeg(*args, '-i', 'renders/sound.wav', '-filter_complex', ';'.join(chains) + f';{join}concat=n={len(CUT)}[v]',
-       '-map', '[v]', '-map', f'{len(CUT)}:a', *X264, '-crf', 24, '-c:a', 'aac', '-b:a', '128k', '-shortest', f'{OUT}/film.mp4')
+       '-map', '[v]', '-map', f'{len(CUT)}:a', *X264, '-crf', 28, '-c:a', 'aac', '-b:a', '128k', '-shortest', f'{OUT}/film.mp4')
 ffmpeg('-sseof', '-0.6', '-i', f'{OUT}/film.mp4', '-frames:v', 1, f'{OUT}/film.webp')
 ffmpeg('-i', 'renders/end/0092.jpg', '-vf', LOOK.replace('format=yuv420p', 'scale=1200:675,crop=1200:630'), '-frames:v', 1, '-q:v', 3, f'{OUT}/share.jpg')
 

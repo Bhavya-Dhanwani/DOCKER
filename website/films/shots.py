@@ -1,6 +1,6 @@
 """The launch film's shots, filmed in Blender with the page's own whale (renders/whale.json, see whale.ts).
 
-    blender -b --factory-startup -P shots.py -- <shot> [--still SECONDS] [--size 1280] [--samples 14]
+    blender -b --factory-startup -P shots.py -- <shot> [--still SECONDS] [--size 1280] [--last FRAME] [--paths 12, or 0 for a quick look in Eevee] [--samples 14]
 
 Each shot is a function: it builds its set and returns move(t), which places things t seconds in.
 Frames go to renders/<shot>/0001.jpg and on; those already there are kept, so a stopped render carries on.
@@ -785,7 +785,7 @@ def api():
         a = -2.7 + (t - 2.45) * 0.95  # over the whale as the flash comes
         for i, b in enumerate(beams):
             q = a + i * math.pi
-            b.rotation_euler = Vector((math.cos(q), math.sin(q), -0.13)).to_track_quat('-Z', 'Y').to_euler()
+            b.rotation_euler = Vector((math.cos(q), math.sin(q), -0.13)).to_track_quat('-Z', 'Y').to_euler('XYZ', b.rotation_euler)  # the near turn, or the blur smears a full one
         flash.data.energy = 26000 * math.exp(-((t - 2.45) / 0.28) ** 2)
         film((mix(-9.6, -8.4, t / 4), mix(-11.5, -10.2, t / 4), 1.7), (mix(2.4, 0.4, ease(t / 2.4)), 2, mix(4.6, 2.8, ease(t / 2.4))), 28, 2.4, (-2.4, -1, 1), 0.04, t)
 
@@ -837,9 +837,17 @@ e.ray_tracing_method = 'SCREEN'
 e.ray_tracing_options.resolution_scale = '2'
 S.render.use_motion_blur = 'blur' in dir(e) or True
 S.render.motion_blur_shutter = 0.35
+if opt('--paths', 12) > 0:  # Cycles, on the processor: real light, and no graphics driver to spoil frames. 0 is Eevee, for a quick look
+    if os.name == 'nt':  # whoever is at the computer goes first
+        import ctypes
+        ctypes.windll.kernel32.SetPriorityClass(ctypes.c_void_p(-1), 0x4000)
+    S.render.engine = 'CYCLES'
+    S.cycles.device, S.cycles.samples, S.cycles.use_denoising = 'CPU', int(opt('--paths', 12)), True
+    S.cycles.max_bounces, S.cycles.transparent_max_bounces = 4, 12
+    S.cycles.caustics_reflective = S.cycles.caustics_refractive = False
 
 still = opt('--still', -1.0)
-frames = [round(still * FPS) + 1] if still >= 0 else range(1, S.frame_end + 1)
+frames = [round(still * FPS) + 1] if still >= 0 else range(1, int(opt('--last', S.frame_end)) + 1)
 for f in ([frames[0] - 1, frames[0], frames[0] + 1] if still >= 0 else range(0, S.frame_end + 2)):
     S.frame_set(f)
     move((f - 1) / FPS)

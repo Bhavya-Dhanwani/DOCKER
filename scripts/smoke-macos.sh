@@ -39,7 +39,7 @@ rm "$T/engine"; /usr/local/bin/docker login --list
 [ ! -e "$T/engine" ] || fail "the engine is copied every time"
 ok "an engine of this version is left alone"
 
-open -a "Sasta Docker"
+open "$APP" # by path: macOS may not know a new app by its name yet
 sleep 8
 pgrep -x docker-gui >/dev/null || fail "the app does not stay open"
 ok "the app opens"

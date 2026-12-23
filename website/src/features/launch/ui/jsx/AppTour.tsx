@@ -4,7 +4,13 @@ import Float from '../../../../shared/ui/jsx/Float';
 import { APP } from '../../content';
 import styles from '../css/AppTour.module.css';
 
-/** The real app's window: it leans towards the mouse, and scrolling moves in on one part after another. */
+const SHOTS = {
+  containers: 'The Sasta Docker desktop app: a list of containers with live memory, and stop, logs and shell buttons',
+  live: 'The Live tab: memory, disk and CPU of every container, with a chart of the last two minutes',
+  kubernetes: 'The Kubernetes tab: a running cluster and its nodes',
+};
+
+/** The real app's window: it leans towards the mouse, and scrolling goes through its screens. */
 export default function AppTour() {
   const [n, setN] = useState(0);
   const frame = useRef<HTMLDivElement>(null);
@@ -43,14 +49,19 @@ export default function AppTour() {
         </ul>
         <div className={styles.deep}>
           <div ref={frame} className={styles.frame}>
-            <img
-              src="/media/app.webp"
-              width="1280"
-              height="800"
-              loading="lazy"
-              alt="The Sasta Docker desktop app: a list of containers with live memory, start, stop, logs and shell buttons"
-              style={{ transformOrigin: `${it.x}% ${it.y}%`, transform: `scale(${it.zoom})` }}
-            />
+            {Object.entries(SHOTS).map(([shot, alt]) => (
+              <img
+                key={shot}
+                src={`/media/app-${shot}.webp`}
+                width="1280"
+                height="800"
+                loading="lazy"
+                alt={alt}
+                aria-hidden={shot !== it.shot}
+                data-on={shot === it.shot || undefined}
+                style={shot === it.shot ? { transformOrigin: `${it.x}% ${it.y}%`, transform: `scale(${it.zoom})` } : undefined}
+              />
+            ))}
           </div>
         </div>
       </div>

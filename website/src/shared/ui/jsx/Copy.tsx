@@ -15,7 +15,7 @@ export default function Copy({ command, big }: { command: string; big?: boolean 
       () => setState('failed'),
     );
   return (
-    <button type="button" className={styles.copy} data-big={big || undefined} data-state={state || undefined} onClick={copy} aria-label={`Copy the install command: ${command}`}>
+    <button type="button" className={styles.copy} data-big={big || undefined} data-state={state || undefined} onClick={copy} aria-label={`Copy the command: ${command}`}>
       <code className={styles.code}>{command}</code>
       <span className={styles.disc} aria-hidden="true">
         <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2">

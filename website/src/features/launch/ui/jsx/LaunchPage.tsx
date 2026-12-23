@@ -8,8 +8,10 @@ import Bill from './Bill';
 import Film from './Film';
 import Hero from './Hero';
 import Inside from './Inside';
+import Init from './Init';
 import Install from './Install';
 import Loader from './Loader';
+import Marketplace from './Marketplace';
 import Meter from './Meter';
 import Nav from './Nav';
 import Scene from './Scene';
@@ -47,6 +49,8 @@ export default function LaunchPage() {
         <Weight onWeigh={setWeight} />
         <Bill />
         <Try machine={machine} onMachine={setMachine} />
+        <Init />
+        <Marketplace />
         <AppTour />
         <Inside />
         <Install />

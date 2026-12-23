@@ -25,6 +25,12 @@ test('compose and kubernetes come and go, without doubles', () => {
   assert.equal(after('docker kubernetes enable --nodes 3', 'docker kubernetes enable --nodes 2').machine.boxes.length, 2);
 });
 
+test('try puts one app on the whale, by name or repository', () => {
+  assert.deepEqual(after('docker try n8n', 'docker try n8n').machine.boxes.map((b) => b.name), ['try-n8n']);
+  assert.equal(exec('docker try https://github.com/docker/welcome-to-docker/', START).machine.boxes[0]!.name, 'try-welcome-to-docker');
+  assert.equal(exec('docker try', START).machine.boxes.length, 0);
+});
+
 test('never more than fit, and nothing is lost when full', () => {
   const full = after(...Array.from({ length: MAX + 3 }, () => 'docker run -d nginx'));
   assert.equal(full.machine.boxes.length, MAX);

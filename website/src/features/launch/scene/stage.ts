@@ -220,7 +220,7 @@ export class Stage {
     }
 
     if (this.sea.points.visible) {
-      this.sea.points.position.y = view.h * (this.narrow ? -0.36 : -0.25) + lift;
+      this.sea.points.position.y = view.h * (this.narrow ? mix(-0.6, -0.33, far) : -0.25) + lift;
       const at = this.sea.uniforms.at.value;
       if (this.mouse.in && this.mouse.y > 0) at.lerp(new THREE.Vector3(this.mouse.x * view.w * 1.15, 6 - (0.5 - this.mouse.y) * 26, 0), dt ? 0.12 : 1);
       else at.set(at.x, 99, 0);
@@ -242,7 +242,7 @@ export class Stage {
     const pose = {
       top: this.narrow ? [0, -0.05, 0.84] : [0, -0.045, Math.min(0.43, (0.68 * view.h) / view.w)],
       try: this.narrow ? [0, 0.2, 0.62] : [0.25, -0.1, 0.36],
-      install: this.narrow ? [0, -0.27, 0.6] : [0.3, -0.12, 0.36],
+      install: this.narrow ? [0, mix(-0.5, -0.24, far), 0.6] : [0.3, -0.12, 0.36],
     }[id]!;
     // scrolling the first screen turns it all the way round and brings it closer
     const round = id === 'top' && !this.still ? far * far * (3 - 2 * far) : 0;

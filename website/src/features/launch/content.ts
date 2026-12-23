@@ -1,5 +1,6 @@
 /** Every fact on the page. The figures are the ones in the repository's README and bench/. */
 export const REPO = 'https://github.com/Bhavya-Dhanwani/DOCKER';
+export const MARKET = 'https://marketplace.sastadocker.bhavyadhanwani.dev';
 export const AUTHOR = 'https://www.bhavyadhanwani.dev';
 const RAW = 'https://raw.githubusercontent.com/Bhavya-Dhanwani/DOCKER/main';
 const LATEST = `${REPO}/releases/latest/download`;
@@ -7,6 +8,8 @@ const LATEST = `${REPO}/releases/latest/download`;
 export const LINKS = [
   { href: '#weight', label: 'Weight' },
   { href: '#try', label: 'Try it' },
+  { href: '#new', label: 'New' },
+  { href: '#marketplace', label: 'Marketplace' },
   { href: '#app', label: 'The app' },
   { href: '#inside', label: 'Inside' },
 ];
@@ -38,15 +41,36 @@ export const TRY = [
   'docker compose up -d',
   'docker ps',
   'docker kubernetes enable --nodes 3',
+  'docker try n8n',
   'docker rm -f $(docker ps -aq)',
 ];
 
-/** Parts of the app's window: the middle of what to look at (in % of the picture) and how close. */
+/** The apps that come with the marketplace: marketplace/apps.yaml. */
+export const SHELF = [
+  { name: 'n8n', what: 'Connect apps and automate work without much code' },
+  { name: 'aws', what: 'Practise S3, DynamoDB and SQS on your own computer, without an account' },
+  { name: 'wordpress', what: 'WordPress with its database, ready to set up' },
+  { name: 'code', what: 'VS Code in the browser' },
+  { name: 'postgres', what: 'PostgreSQL with a web page to look inside' },
+  { name: 'mongo', what: 'MongoDB with a web page to look inside' },
+  { name: 'pdf', what: 'Merge, split, convert and sign PDFs' },
+  { name: 'excalidraw', what: 'A whiteboard with hand-drawn looks' },
+  { name: 'gitea', what: 'Your own small GitHub' },
+  { name: 'grafana', what: 'Dashboards for numbers of any kind' },
+  { name: 'nocodb', what: 'A database that looks like a spreadsheet' },
+  { name: 'uptime', what: 'Watches your websites and tells you when one is down' },
+  { name: 'drawio', what: 'Draw diagrams and flowcharts' },
+  { name: 'mailpit', what: 'A fake mail server that shows every mail your app sends' },
+  { name: 'memos', what: 'Quick notes, on your own computer' },
+  { name: 'it-tools', what: '80 small tools for developers in one page' },
+];
+
+/** The app's screens (public/media/app-*.webp), and for each point the middle of what to look at (in %) and how close. */
 export const APP = [
-  { name: 'Everything at once', what: 'Containers, images, volumes and networks down one side. Dark and light.', x: 50, y: 50, zoom: 1 },
-  { name: 'Live numbers', what: 'RAM, CPU and disk for every container, drawn while it runs.', x: 30, y: 14, zoom: 2.3 },
-  { name: 'One click each', what: 'Pause, stop, restart, read the logs, open a shell.', x: 22, y: 24, zoom: 2.6 },
-  { name: 'Kubernetes too', what: 'Switch on a cluster of 1 to 10 nodes from its own tab.', x: 10, y: 30, zoom: 2.6 },
+  { name: 'Everything at once', what: 'Containers, images, volumes and networks down one side. Dark and light.', shot: 'containers', x: 50, y: 50, zoom: 1 },
+  { name: 'Live numbers', what: 'RAM, CPU and disk for every container, drawn while it runs.', shot: 'live', x: 0, y: 0, zoom: 1.4 },
+  { name: 'One click each', what: 'Pause, stop, restart, read the logs, open a shell.', shot: 'containers', x: 25, y: 20, zoom: 1.9 },
+  { name: 'Kubernetes too', what: 'Switch on a cluster of 1 to 10 nodes from its own tab.', shot: 'kubernetes', x: 0, y: 0, zoom: 1.5 },
 ];
 
 export const INSIDE = [

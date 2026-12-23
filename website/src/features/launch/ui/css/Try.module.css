@@ -167,6 +167,10 @@
   .chips button {
     white-space: nowrap;
   }
+
+  .count b {
+    font-size: 26px;
+  }
 }
 
 /* nothing types by itself, or the screen is too low to hold it all: an ordinary section */

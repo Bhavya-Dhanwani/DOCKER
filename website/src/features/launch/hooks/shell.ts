@@ -21,6 +21,7 @@ const HELP = [
   '  docker compose up -d',
   '  docker compose down',
   '  docker kubernetes enable --nodes 3',
+  '  docker try n8n',
   '  docker stop web && docker rm web',
   '  docker rm -f $(docker ps -aq)',
   '  clear',
@@ -117,6 +118,14 @@ function one(line: string, m: Machine): Reply {
         return { out: gone.length ? gone.map((b) => ` Container ${b.name}  Removed`) : ['Nothing to take down.'], machine: { ...m, boxes: m.boxes.filter((b) => !gone.includes(b)) } };
       }
       return { out: ['Here: docker compose up -d, ps or down'], machine: m };
+    }
+    case 'init':
+      return { out: ['There is no project in this web page. Run it in one of yours.'], machine: m };
+    case 'try': {
+      const app = args.find((a) => !a.startsWith('-'));
+      if (!app || /^(add|ls|search|stop|rm)$/.test(app)) return { out: ['Here: docker try n8n, or any other app of the marketplace'], machine: m };
+      const name = `try-${app.replace(/\/+$/, '').split('/').pop()}`;
+      return add(m, [{ name, image: app, ports: '', up: true }], [`${app} is running. The real one opens it in your browser,`, 'and Ctrl+C deletes it with its data.']);
     }
     case 'kubernetes': {
       if (args[0] === 'disable') return { out: ['Cluster stopped, its data is kept.'], machine: { ...m, boxes: m.boxes.filter((b) => !b.name.startsWith('sasta-k8s')) } };

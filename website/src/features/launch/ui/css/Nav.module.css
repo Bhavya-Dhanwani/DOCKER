@@ -118,7 +118,7 @@
   translate: 0 -4px;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 900px) {
   .links {
     display: none;
   }

@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import Copy from '../../../../shared/ui/jsx/Copy';
 import Float from '../../../../shared/ui/jsx/Float';
-import { AUTHOR, REPO, SYSTEMS } from '../../content';
+import Pill from '../../../../shared/ui/jsx/Pill';
+import { AUTHOR, MARKET, REPO, SYSTEMS } from '../../content';
 import { useComputer } from '../../hooks/computer';
 import styles from '../css/Install.module.css';
 
@@ -34,12 +35,18 @@ export default function Install() {
             </a>
           ))}
         </p>
+        <Pill href={REPO} text={REPO.replace('https://', '')} away />
       </div>
       <footer className={styles.foot}>
         <p>
           Built by{' '}
           <a href={AUTHOR} target="_blank" rel="noreferrer">
             Bhavya Dhanwani
+          </a>
+        </p>
+        <p>
+          <a href={MARKET} target="_blank" rel="noreferrer">
+            Marketplace
           </a>
         </p>
         <p>

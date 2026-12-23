@@ -74,6 +74,7 @@
 }
 
 .frame {
+  position: relative;
   --rx: 0deg;
   --ry: 0deg;
   aspect-ratio: 1280 / 790;
@@ -86,10 +87,16 @@
 }
 
 .frame img {
-  display: block;
+  position: absolute;
+  inset: 0 auto auto 0;
   width: 100%;
   height: auto;
-  transition: transform 0.9s var(--out), transform-origin 0.9s var(--out);
+  opacity: 0;
+  transition: transform 0.9s var(--out), transform-origin 0.9s var(--out), opacity 0.35s ease;
+}
+
+.frame img[data-on] {
+  opacity: 1;
 }
 
 @media (max-width: 760px) {
@@ -99,6 +106,20 @@
 
   .deep {
     order: -1;
+  }
+
+  /* the left of the window, large enough to read */
+  .frame {
+    aspect-ratio: 1.2;
+  }
+
+  .frame img {
+    width: 134%;
+    max-width: none;
+  }
+
+  .list button {
+    padding: 10px 0;
   }
 }
 

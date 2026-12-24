@@ -140,7 +140,7 @@ function one(line: string, m: Machine): Reply {
     case 'version':
     case '--version':
     case '-v':
-      return { out: ['Sasta Docker 1.0.1, written in Rust'], machine: m };
+      return { out: ['Sasta Docker 1.0.2, written in Rust'], machine: m };
     case 'desktop':
       return { out: ['That one is 3,670 MB. This one is 20.'], machine: m };
     default:

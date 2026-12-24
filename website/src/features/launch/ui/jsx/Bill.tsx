@@ -62,7 +62,7 @@ export default function Bill() {
             </p>
             <p className={styles.small}>MIT licensed. No returns, nothing was sold.</p>
             <div className={styles.code} aria-hidden="true">
-              {[...'sasta docker 1.0.1 rust'].flatMap((c, i) => [<i key={i} style={{ width: 1 + (c.charCodeAt(0) % 4) }} />, <i key={`${i}b`} style={{ width: 1 + (c.charCodeAt(0) % 3) }} />])}
+              {[...'sasta docker 1.0.2 rust'].flatMap((c, i) => [<i key={i} style={{ width: 1 + (c.charCodeAt(0) % 4) }} />, <i key={`${i}b`} style={{ width: 1 + (c.charCodeAt(0) % 3) }} />])}
             </div>
           </div>
           </div>

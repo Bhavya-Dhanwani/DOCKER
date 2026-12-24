@@ -62,6 +62,24 @@ fn enable_ipv6_forwarding() {
     sysctl(all, "1");
 }
 
+/// Let our containers' traffic through a firewall that drops forwarded packets, as Docker's and ufw's do. No rule in our
+/// own nftables table can overrule theirs, so (like Docker) add ours to their FORWARD chain: anything from the bridge, only
+/// answers to it. Without `iptables` there is no such firewall to pass.
+fn pass_firewall(on: bool) {
+    for tool in ["iptables", "ip6tables"] {
+        let run = |args: &[&str]| std::process::Command::new(tool).args(["-w", "5"]).args(args).stdin(std::process::Stdio::null()).output();
+        let Ok(rules) = run(&["-S", "FORWARD"]) else { continue };
+        let rules = String::from_utf8_lossy(&rules.stdout).into_owned();
+        let ours = rules.contains(BRIDGE);
+        if ours == on || (on && !rules.contains("-P FORWARD DROP")) {
+            continue;
+        }
+        let op = if on { "-I" } else { "-D" };
+        let _ = run(&[op, "FORWARD", "-i", BRIDGE, "-j", "ACCEPT"]);
+        let _ = run(&[op, "FORWARD", "-o", BRIDGE, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"]);
+    }
+}
+
 /// Create the bridge, enable forwarding and (re)install the NAT rules. Safe to call repeatedly.
 /// IPv6 is best effort: a host without it just keeps IPv4.
 fn ensure_bridge() -> Result<()> {
@@ -69,6 +87,7 @@ fn ensure_bridge() -> Result<()> {
     if ifindex(BRIDGE) == 0 {
         rt.request("create bridge", nl::new_bridge(BRIDGE), Some(libc::EEXIST))?;
     }
+    pass_firewall(true);
     let idx = need_ifindex(BRIDGE)?;
     let subnets = networks::all_subnets();
     for s in &subnets {
@@ -176,6 +195,7 @@ pub fn teardown_if_idle() {
         && let i @ 1.. = ifindex(BRIDGE)
     {
         let _ = rt.request("delete bridge", nl::del_link(i), None);
+        pass_firewall(false);
     }
     if let Ok(nft) = Socket::open(NETLINK_NETFILTER) {
         let _ = nft.nft_batch(&nl::drop_table_batch(NFT_TABLE, false));

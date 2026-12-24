@@ -43,7 +43,11 @@ n=$(ls /sys/class/net | grep -c '^rdv')
 check "veth ends are cleaned up (only keep's is left)" test "$n" -le 1
 
 echo "== outbound through NAT"
-check "container reaches an outside IP (ICMP via masquerade)" $D run alpine ping -c1 -W3 1.1.1.1 </dev/null
+if ping -c1 -W3 1.1.1.1 >/dev/null 2>&1; then
+  check "container reaches an outside IP (ICMP via masquerade)" $D run alpine ping -c1 -W3 1.1.1.1 </dev/null
+else
+  echo "SKIP ICMP check: this machine cannot ping 1.1.1.1 itself"
+fi
 # Use hosts that answer plain DNS/HTTP everywhere. (example.com is blocked by some networks, which once
 # made this test skip for the wrong reason.)
 NAME=registry-1.docker.io; URL=http://detectportal.firefox.com/success.txt

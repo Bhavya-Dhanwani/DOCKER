@@ -99,9 +99,33 @@ fn unpack(f: fs::File, dest: &Path) -> Result<()> {
     let mut ar = tar::Archive::new(f);
     ar.set_preserve_permissions(true);
     #[cfg(unix)]
-    ar.set_preserve_ownerships(true);
+    let root = owns_all_ids();
+    #[cfg(unix)]
+    ar.set_preserve_ownerships(root);
     ar.unpack(dest)?; // refuses entries that would escape `dest`
+    #[cfg(unix)]
+    if !root {
+        // as for rootless layers: owners are kept where this user may set them, the rest stay its own
+        use std::path::Component;
+        let mut f = ar.into_inner();
+        f.seek(SeekFrom::Start(0))?;
+        for e in tar::Archive::new(f).entries()? {
+            let e = e?;
+            let (uid, gid, path) = (e.header().uid().unwrap_or(0) as u32, e.header().gid().unwrap_or(0) as u32, e.path()?);
+            if (uid, gid) != (0, 0) && path.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
+                let _ = std::os::unix::fs::lchown(dest.join(&path), Some(uid), Some(gid));
+            }
+        }
+    }
     Ok(())
+}
+
+/// Root of the machine itself. Root inside a user namespace (rootless) can only give files to the ids mapped into it.
+#[cfg(unix)]
+fn owns_all_ids() -> bool {
+    let whole = |m: String| m.split_whitespace().eq(["0", "0", "4294967295"]);
+    let uid = unsafe { libc::geteuid() };
+    uid == 0 && fs::read_to_string("/proc/self/uid_map").map_or(true, whole)
 }
 
 #[cfg(test)]
@@ -129,8 +153,8 @@ mod tests {
         let mut h = tar::Header::new_gnu();
         h.set_size(5);
         h.set_mode(0o640);
-        h.set_uid(0); // real tars always carry an owner; unpacking restores it
-        h.set_gid(0);
+        h.set_uid(12345); // real tars always carry an owner, often one this user cannot give files to
+        h.set_gid(12345);
         b.append_data(&mut h, "d/hello.txt", &b"hello"[..]).unwrap();
         b.into_inner().unwrap()
     }

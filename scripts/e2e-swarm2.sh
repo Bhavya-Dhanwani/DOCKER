@@ -1,6 +1,6 @@
 #!/bin/sh
 # Single-node swarm extras: node, secret, config, service rollback, drain, --secret/--config/--user/--limit-memory, ls --format.
-D=docker
+D="${DOCKER:-docker}"
 fail=0
 ok() { echo "PASS $1"; }
 bad() { echo "FAIL $1: $2"; fail=1; }

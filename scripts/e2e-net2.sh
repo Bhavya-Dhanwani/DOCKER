@@ -181,6 +181,14 @@ check "...and in the end nothing is left behind" sh -c "! test -d /sys/class/net
 NAME=registry-1.docker.io; URL=http://detectportal.firefox.com/success.txt
 if curl -s -m 8 "$URL" | grep -q success; then
   check "outbound NAT works after teardown/recreate" has "$($D run alpine wget -q -T 10 -O - $URL </dev/null)" "success"
+  policy=$(iptables -S FORWARD 2>/dev/null | head -1) # "-P FORWARD ACCEPT"
+  if [ -n "$policy" ]; then
+    iptables -P FORWARD DROP # what Docker and ufw do
+    check "outbound works behind a firewall that drops forwarded traffic" has "$($D run alpine wget -q -T 10 -O - $URL </dev/null)" "success"
+    sleep 1
+    check "...and our firewall rules go away with the bridge" sh -c "! iptables -S FORWARD | grep -q rdbr0"
+    iptables $policy
+  fi
 else
   echo "SKIP outbound NAT check: this machine cannot fetch $URL itself"
 fi
